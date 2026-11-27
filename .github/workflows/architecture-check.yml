@@ -1,0 +1,88 @@
+name: Development architecture check
+
+on:
+  schedule:
+    - cron: '15 21 * * 0' # Monday 06:15 KST (UTC+9)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: development-architecture-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Compare approved architecture with upstream
+        id: compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          bash scripts/architecture.sh sync || status=$?
+          if [[ "$status" != 0 && "$status" != 2 ]]; then
+            echo '::error::Architecture source could not be checked.'
+            exit "$status"
+          fi
+          approved=docs/architecture/approved.sha
+          current=docs/architecture/current/current.sha
+          test -s "$approved"
+          test -s "$current"
+          test -s docs/architecture/current/commit.txt
+          if [[ "$status" == 0 ]] && cmp -s "$approved" "$current"; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'Architecture documents match the approved baseline.' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$status" == 2 ]] && ! cmp -s "$approved" "$current"; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+            echo 'Architecture documents changed; review required.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::error::Unexpected architecture comparison result.'
+            exit 1
+          fi
+
+      - name: Open architecture review issue
+        if: steps.compare.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          approved=docs/architecture/approved.sha
+          current=docs/architecture/current/current.sha
+          upstream=$(cat docs/architecture/current/commit.txt)
+          # Include both baselines so a distinct review is identifiable.
+          fingerprint=$(cat "$approved" "$current" | sha256sum | cut -c1-16)
+          title="개발 아키텍처 변경 검토 [$fingerprint]"
+          # REST pagination avoids search-index delays; exclude pull requests.
+          existing=$(gh api --paginate "repos/$GH_REPO/issues?state=all&per_page=100" --jq '.[] | select(has("pull_request") | not) | .title')
+          if grep -Fxq -- "$title" <<< "$existing"; then
+            echo 'An issue for this exact comparison already exists.'
+            exit 0
+          fi
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          {
+            printf '개인 개발 아키텍처의 검토 기준과 최신 원문이 다릅니다.\n\n'
+            printf '원본 커밋: `%s`\n\n' "$upstream"
+            printf -- '- [정식 아키텍처 원문](https://github.com/ungveloper/development-architecture/blob/%s/MY_DEVELOPMENT_ARCHITECTURE.md)\n' "$upstream"
+            printf -- '- [AI 개발 지침 원문](https://github.com/ungveloper/development-architecture/blob/%s/AI_DEVELOPMENT_INSTRUCTIONS.md)\n' "$upstream"
+            printf -- '- [검사 실행 기록](%s)\n\n' "$RUN_URL"
+            printf '### 문서 SHA 변경\n\n```diff\n'
+            diff -u "$approved" "$current" || test "$?" -eq 1
+            printf '```\n\n### 검토 항목\n\n'
+            printf '%s\n' '- [ ] 두 원문을 읽고 필수/기본/선택/보류 규칙의 변경을 비교한다.' '- [ ] 홀로기업 코드의 영향 범위를 검토한다.' '- [ ] 로컬의 사업 전략 기준서 및 최신 확정 방향을 확인한다.' '- [ ] 필요한 수정과 검증을 수행하고 architecture:accept로 기준을 승인한다.' '- [ ] 검토 후 커밋하고 이슈를 닫는다.'
+            printf '\n공개 이슈에 내부 사업 문서나 고객 정보를 게시하지 않는다. 코드는 자동 수정하지 않는다.\n'
+          } > "$body"
+          gh issue create --repo "$GH_REPO" --title "$title" --body-file "$body"

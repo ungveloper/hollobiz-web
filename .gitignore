@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Private business strategy and locally fetched architecture documents
+/docs/private/
+/docs/architecture/current/

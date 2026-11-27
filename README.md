@@ -1,36 +1,33 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 홀로기업 웹 애플리케이션
 
-## Getting Started
+혼자서도 기업처럼.
 
-First, run the development server:
+## 개발
 
 ```bash
+npm ci
+npm run architecture:sync
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+최신 아키텍처 원문 두 파일과 로컬 비공개 사업 전략 기준서를 작업 전 확인한다. 자세한 규칙은 `AGENTS.md` 및 `docs/architecture/README.md`를 참조한다. 비공개 문서는 Git에 올리지 않는다.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 구조
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `app/(page)/`: 화면 라우트와 현재 Root Layout
+- `app/_ui/`: 페이지별 섹션. 페이지에서 직접 조립
+- `app/_components/`: 공통 Header/Footer 등
+- `app/_shadcn/`: 생성 UI 및 유틸리티
+- `app/_fonts/`, `app/_lib/fonts.ts`: 로컬 폰트 설정
+- `app/_styles/globals.css`: 전역 CSS와 디자인 토큰
+- `app/_lib/seo/`: SEO 공통 설정
 
-## Learn More
+필요해지면 아키텍처 원칙에 따라 API, 관리자, 데이터 및 서비스 계층을 추가한다.
 
-To learn more about Next.js, take a look at the following resources:
+## 검증
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run typecheck
+npm run lint
+npm run build
+```
