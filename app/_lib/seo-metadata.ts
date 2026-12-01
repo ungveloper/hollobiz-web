@@ -1,4 +1,4 @@
-import { SEO_CONFIG } from "@/app/_lib/seo/config";
+import { SEO_CONFIG } from "@/app/_lib/seo-config";
 import type { Metadata } from "next";
 
 export const SITE_METADATA: Metadata = {

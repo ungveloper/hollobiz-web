@@ -4,7 +4,10 @@ import type { ReactNode } from "react";
 
 export default function CommonHeader(): ReactNode {
   return (
-    <header id="common-header">
+    <header
+      id={`common-header`}
+      className="fixed left-0 top-0 z-50 w-screen h-20 bg-amber-600 overflow-hidden"
+    >
       <nav aria-label="주 메뉴">
         <ul>
           {HeaderNavs.map((item) => (

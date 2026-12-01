@@ -1,6 +1,11 @@
-import type { NavItem } from "@/app/_types/header-nav-item";
+export type HeaderNavItemType = {
+  label: string;
+  href: string;
+  isAvailable: boolean;
+  children?: readonly HeaderNavItemType[];
+};
 
-export const HeaderNavs: readonly NavItem[] = [
+export const HeaderNavs: readonly HeaderNavItemType[] = [
   { label: "업무 도구", href: "/tools", isAvailable: false },
   {
     label: "템플릿",

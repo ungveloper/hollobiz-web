@@ -1,12 +1,12 @@
-import type { NavItem } from "@/app/_types/header-nav-item";
+import { HeaderNavItemType } from "@/app/_data/header-navs";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-type HeaderNavItemProps = {
-  item: NavItem;
-};
-
-export default function HeaderNavItem({ item }: HeaderNavItemProps): ReactNode {
+export default function HeaderNavItem({
+  item,
+}: {
+  item: HeaderNavItemType;
+}): ReactNode {
   const { label, href, isAvailable, children } = item;
 
   return (
