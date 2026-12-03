@@ -1,8 +1,7 @@
 "use client";
 
-import ToolsAssistantComposer, {
-  useToolsAssistantComposer,
-} from "@/app/_components/tools-assistant-composer";
+import ToolsAssistantComposer from "@/app/_components/tools-assistant-composer";
+import { useToolsAssistantComposer } from "@/app/_hooks/use-tools-assistant-composer";
 import type { CSSProperties, ReactNode } from "react";
 
 export default function ToolsAssistantIntro({
@@ -16,7 +15,7 @@ export default function ToolsAssistantIntro({
   return (
     <section
       ref={sectionRef}
-      className={`h-[calc(100dvh-(--spacing(16)))] px-4 grid grid-cols-1 grid-rows-[minmax(0,1fr)]
+      className={`h-dvh pt-(--tools-header-height) grid grid-cols-1 grid-rows-[minmax(0,1fr)]
         xl:px-0 xl:pb-16`}
     >
       {/* 독립적인 인트로 문구 영역 */}
@@ -46,10 +45,7 @@ export default function ToolsAssistantIntro({
         <div aria-hidden="true" className={`flex-1`} />
 
         {/* 채팅 입력창 */}
-        <ToolsAssistantComposer
-          composer={composer}
-          onSubmit={onSubmit}
-        />
+        <ToolsAssistantComposer composer={composer} onSubmit={onSubmit} />
 
         {/* 데스크톱 중앙 정렬을 위한 하단 여유 공간 */}
         <div

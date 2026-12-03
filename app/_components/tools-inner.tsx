@@ -6,6 +6,6 @@ export default function ToolsInner({
   children: ReactNode;
 }): ReactNode {
   return (
-    <div className="mx-auto max-w-tools-content w-full px-5">{children}</div>
+    <div className="mx-auto max-w-tools-content w-full px-4">{children}</div>
   );
 }

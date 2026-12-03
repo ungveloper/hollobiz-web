@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default function ToolsImageCrop(): ReactNode {
   return (
     <>
-      <section id="tools-image-crop">
+      <section id="tools-image-crop" className={`pt-(--tools-header-height)`}>
         <h1 className={`font-semibold text-2xl`}>ToolsImageCrop</h1>
       </section>
     </>

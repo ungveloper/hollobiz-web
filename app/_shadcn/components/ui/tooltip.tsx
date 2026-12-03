@@ -35,8 +35,7 @@ function TooltipContent({
   ...props
 }: TooltipPrimitive.Popup.Props & {
   portalContainer?: TooltipPrimitive.Portal.Props["container"];
-} &
-  Pick<
+} & Pick<
     TooltipPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {

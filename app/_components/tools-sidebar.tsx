@@ -1,6 +1,6 @@
 "use client";
 
-import { TOOLS_NAVS } from "@/app/_data/tools-navs";
+import { RECENT_CHAT_PREVIEWS } from "@/app/_data/tools-navs";
 import {
   Sidebar,
   SidebarContent,
@@ -11,46 +11,30 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
   SidebarRail,
   useSidebar,
 } from "@/app/_shadcn/components/ui/sidebar";
 import { Avatar } from "@base-ui/react/avatar";
 import { Menu } from "@base-ui/react/menu";
 import {
-  ChevronRight,
   ChevronsUpDown,
   GalleryVerticalEnd,
   House,
-  Image as ImageIcon,
   LayoutGrid,
+  SquarePen,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { useId, useRef, useState } from "react";
+import { useRef } from "react";
 
 export default function ToolsSidebar(): ReactNode {
   const pathname = usePathname();
-  const { state, setOpen, setOpenMobile, isMobile } = useSidebar();
-  const [isImagesOpen, setIsImagesOpen] = useState(true);
-  const imagesId = useId();
+  const { setOpenMobile, isMobile } = useSidebar();
   const portalRef = useRef<HTMLDivElement>(null);
 
   function handleNavigate() {
     if (isMobile) setOpenMobile(false);
-  }
-
-  function handleImagesToggle() {
-    if (!isMobile && state === "collapsed") {
-      setOpen(true);
-      setIsImagesOpen(true);
-      return;
-    }
-
-    setIsImagesOpen((open) => !open);
   }
 
   return (
@@ -85,78 +69,54 @@ export default function ToolsSidebar(): ReactNode {
         <SidebarContent>
           <nav id="tools-sidebar" aria-label="업무 도구 메뉴">
             <SidebarGroup>
-              <SidebarGroupLabel>업무 도구</SidebarGroupLabel>
               <SidebarMenu>
-                {TOOLS_NAVS.map((group) =>
-                  group.items.length === 1 ? (
-                    group.items.map((item) => (
-                      <SidebarMenuItem key={item.href}>
-                        <SidebarMenuButton
-                          isActive={pathname === item.href}
-                          aria-current={
-                            pathname === item.href ? "page" : undefined
-                          }
-                          tooltip={{
-                            children: item.label,
-                            portalContainer: portalRef,
-                          }}
-                          render={<Link href={item.href} />}
-                          onClick={handleNavigate}
-                        >
-                          <LayoutGrid />
-                          <span>{item.label}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    ))
-                  ) : (
-                    <SidebarMenuItem key={group.label}>
-                      <SidebarMenuButton
-                        type="button"
-                        aria-expanded={
-                          isImagesOpen && (isMobile || state !== "collapsed")
-                        }
-                        aria-controls={`${imagesId}-${group.label}`}
-                        tooltip={{
-                          children: group.label,
-                          portalContainer: portalRef,
-                        }}
-                        onClick={handleImagesToggle}
-                      >
-                        <ImageIcon />
-                        <span
-                          className={`group-data-[collapsible=icon]:hidden`}
-                        >
-                          {group.label}
-                        </span>
-                        <ChevronRight
-                          className={`ml-auto transition-transform duration-200 ${isImagesOpen ? "rotate-90" : ""}
-                          group-data-[collapsible=icon]:hidden`}
-                        />
-                      </SidebarMenuButton>
-                      <div
-                        id={`${imagesId}-${group.label}`}
-                        hidden={!isImagesOpen}
-                      >
-                        <SidebarMenuSub>
-                          {group.items.map((item) => (
-                            <SidebarMenuSubItem key={item.href}>
-                              <SidebarMenuSubButton
-                                isActive={pathname === item.href}
-                                aria-current={
-                                  pathname === item.href ? "page" : undefined
-                                }
-                                render={<Link href={item.href} />}
-                                onClick={handleNavigate}
-                              >
-                                <span>{item.label}</span>
-                              </SidebarMenuSubButton>
-                            </SidebarMenuSubItem>
-                          ))}
-                        </SidebarMenuSub>
-                      </div>
-                    </SidebarMenuItem>
-                  ),
-                )}
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    tooltip={{
+                      children: "새 채팅",
+                      portalContainer: portalRef,
+                    }}
+                    render={<Link href="/tools" />}
+                    onClick={handleNavigate}
+                  >
+                    <SquarePen />
+                    <span>새 채팅</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname === "/tools/list"}
+                    aria-current={
+                      pathname === "/tools/list" ? "page" : undefined
+                    }
+                    tooltip={{
+                      children: "모든 도구 보기",
+                      portalContainer: portalRef,
+                    }}
+                    render={<Link href="/tools/list" />}
+                    onClick={handleNavigate}
+                  >
+                    <LayoutGrid />
+                    <span>모든 도구 보기</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroup>
+
+            {/* 실제 대화 저장 및 복원 연동 전 구조 확인용 예시 */}
+            <SidebarGroup className={`group-data-[collapsible=icon]:hidden`}>
+              <SidebarGroupLabel>최근 대화 기록</SidebarGroupLabel>
+              <SidebarMenu>
+                {RECENT_CHAT_PREVIEWS.map((item) => (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      disabled
+                      title="예시 대화 (저장 및 복원 미연동)"
+                    >
+                      <span>{item.title}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
               </SidebarMenu>
             </SidebarGroup>
           </nav>

@@ -29,13 +29,25 @@ export default function ToolsLayout({
     <TooltipProvider>
       <SidebarProvider>
         <ToolsSidebar />
-
-        <SidebarInset id="tools">
+        <SidebarInset
+          id="tools"
+          className={`[--tools-header-height:--spacing(16)]
+            group-has-data-[collapsible=icon]/sidebar-wrapper:[--tools-header-height:--spacing(12)]`}
+        >
           <header
-            className={`h-16 flex shrink-0 items-center gap-2 transition-[width,height] ease-linear
-            group-has-data-[collapsible=icon]/sidebar-wrapper:h-12`}
+            data-slot="tools-header"
+            className={`absolute inset-x-0 top-0 z-20 h-(--tools-header-height) pointer-events-none flex items-center gap-2 transition-[width,height] ease-linear`}
           >
-            <div className={`px-4 flex items-center gap-2`}>
+            {/* Header 그라디언트 및 블러 */}
+            <div
+              aria-hidden="true"
+              className={`absolute inset-0 bg-linear-to-b from-background via-background/40 via-45% to-transparent backdrop-blur-sm
+                mask-[linear-gradient(to_bottom,black_0%,black_15%,rgba(0,0,0,0.8)_55%,rgba(0,0,0,0.3)_75%,transparent_100%)]`}
+            />
+
+            <div
+              className={`relative pointer-events-auto px-4 flex items-center gap-2`}
+            >
               <SidebarTrigger
                 className={`-ml-1 size-7! rounded-[min(var(--radius-md),12px)]! in-data-[slot=button-group]:rounded-lg!`}
               />

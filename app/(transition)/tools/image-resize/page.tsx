@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default function ToolsImageResize(): ReactNode {
   return (
     <>
-      <section id="tools-image-resize">
+      <section id="tools-image-resize" className={`pt-(--tools-header-height)`}>
         <h1 className={`font-semibold text-2xl`}>ToolsImageResize</h1>
       </section>
     </>

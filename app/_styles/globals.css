@@ -4,3 +4,6 @@
 
 @import "./theme.css";
 @import "./base.css";
+
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
