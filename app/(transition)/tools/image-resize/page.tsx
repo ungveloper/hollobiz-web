@@ -1,3 +1,4 @@
+import ToolsContent from "@/app/_components/tools-content";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
@@ -8,10 +9,8 @@ export const metadata: Metadata = {
 
 export default function ToolsImageResize(): ReactNode {
   return (
-    <>
-      <section id="tools-image-resize" className={`pt-(--tools-header-height)`}>
-        <h1 className={`font-semibold text-2xl`}>ToolsImageResize</h1>
-      </section>
-    </>
+    <ToolsContent id="tools-image-resize" title="이미지 크기 조절">
+      {/* 이미지 크기 조절 콘텐츠 */}
+    </ToolsContent>
   );
 }
