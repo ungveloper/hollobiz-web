@@ -1,5 +1,6 @@
 "use client";
 
+import type { RefObject } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 const EXPAND_TRIGGER_ROWS = 5;
@@ -14,7 +15,9 @@ const INTRO_RESERVED_HEIGHT = 80;
 // 모바일 확대 높이 비율 (956px 기준 768px)
 const MOBILE_EXPANDED_RATIO = 768 / 956;
 
-export function useToolsAssistantComposer() {
+export function useToolsAssistantComposer(
+  sectionRef: RefObject<HTMLElement | null>,
+) {
   const [message, setMessage] = useState("");
   const [isExpanded, setIsExpanded] = useState(false);
 
@@ -27,7 +30,6 @@ export function useToolsAssistantComposer() {
     isDesktop: false,
   });
 
-  const sectionRef = useRef<HTMLElement>(null);
   const singleMeasureRef = useRef<HTMLTextAreaElement>(null);
   const wideMeasureRef = useRef<HTMLTextAreaElement>(null);
   const paddedMeasureRef = useRef<HTMLTextAreaElement>(null);
@@ -197,14 +199,13 @@ export function useToolsAssistantComposer() {
       desktopMedia.removeEventListener("change", measure);
       document.fonts.removeEventListener("loadingdone", measure);
     };
-  }, [message]);
+  }, [message, sectionRef]);
 
   return {
     message,
     setMessage,
     isExpanded,
     setIsExpanded,
-    sectionRef,
     singleMeasureRef,
     wideMeasureRef,
     paddedMeasureRef,

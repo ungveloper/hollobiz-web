@@ -22,7 +22,7 @@ import {
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 import "streamdown/styles.css";
-import ToolsInner from "./tools-inner";
+import ToolsInner from "@/app/_components/tools-inner";
 
 export default function ToolsAssistantThread({
   chat,
@@ -30,7 +30,8 @@ export default function ToolsAssistantThread({
   chat: ReturnType<typeof useToolsAssistantChat>;
 }): ReactNode {
   const { messages, sendMessage, status, regenerate, error } = chat;
-  const composer = useToolsAssistantComposer();
+  const sectionRef = useRef<HTMLElement>(null);
+  const composer = useToolsAssistantComposer(sectionRef);
   const composerAreaRef = useRef<HTMLDivElement>(null);
   const isBusy = status === "submitted" || status === "streaming";
 
@@ -51,7 +52,7 @@ export default function ToolsAssistantThread({
   useEffect(() => {
     const composerArea = composerAreaRef.current;
 
-    const viewport = composer.sectionRef.current?.querySelector<HTMLDivElement>(
+    const viewport = sectionRef.current?.querySelector<HTMLDivElement>(
       '[data-slot="message-scroller-viewport"]',
     );
 
@@ -106,7 +107,7 @@ export default function ToolsAssistantThread({
     return () => {
       composerArea.removeEventListener("wheel", handleWheel);
     };
-  }, [composer.sectionRef]);
+  }, [sectionRef]);
 
   // 메시지 전송
   const handleSubmit = (message: string) => {
@@ -140,7 +141,7 @@ export default function ToolsAssistantThread({
 
   return (
     <section
-      ref={composer.sectionRef}
+      ref={sectionRef}
       className={`w-full min-w-0 shrink-0 h-dvh flex flex-col
         xl:pb-6`}
     >

@@ -3,14 +3,16 @@
 import ToolsAssistantComposer from "@/app/_components/tools-assistant-composer";
 import { useToolsAssistantComposer } from "@/app/_hooks/use-tools-assistant-composer";
 import type { CSSProperties, ReactNode } from "react";
+import { useRef } from "react";
 
 export default function ToolsAssistantIntro({
   onSubmit,
 }: {
   onSubmit: (message: string) => void;
 }): ReactNode {
-  const composer = useToolsAssistantComposer();
-  const { sectionRef, isExpanded, normalComposerHeight } = composer;
+  const sectionRef = useRef<HTMLElement>(null);
+  const composer = useToolsAssistantComposer(sectionRef);
+  const { isExpanded, normalComposerHeight } = composer;
 
   return (
     <section
