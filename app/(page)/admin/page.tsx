@@ -2,10 +2,10 @@ import AdminAssistant from "@/app/_components/admin-assistant";
 import AdminLayout from "@/app/_components/admin-layout";
 import {
   getAdminSession,
-  isAdminAuthConfigured,
-  signIn,
-  signOut,
-} from "@/app/_lib/admin-auth";
+  startAdminLogin,
+  endAdminSession,
+} from "@/app/_lib/admin-supabase-auth";
+import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
 import { Button } from "@/app/_shadcn/components/ui/button";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
@@ -19,14 +19,14 @@ export const metadata: Metadata = {
 
 async function login() {
   "use server";
-  if (!isAdminAuthConfigured()) redirect("/admin?error=Configuration");
-  await signIn("google", { redirectTo: "/admin" });
+  const url = await startAdminLogin();
+  redirect(url ?? "/admin?error=Configuration");
 }
 
 async function logout() {
   "use server";
-  if (!isAdminAuthConfigured()) redirect("/admin");
-  await signOut({ redirectTo: "/admin" });
+  const signedOut = await endAdminSession();
+  redirect(signedOut ? "/admin" : "/admin?error=SignOut");
 }
 
 type AdminSearchParams = Promise<{ error?: string | string[] }>;
@@ -38,7 +38,7 @@ async function AdminContent({
 }) {
   await connection();
   const { error } = await searchParams;
-  const configured = isAdminAuthConfigured();
+  const configured = getSupabaseAuthConfig() !== null;
   const session = await getAdminSession();
 
   if (session?.user) {
@@ -49,6 +49,11 @@ async function AdminContent({
         image={session.user.image}
         logoutAction={logout}
       >
+        {error === "SignOut" && (
+          <p role="alert" className={`absolute top-(--admin-header-height) left-4 z-20 text-sm text-destructive`}>
+            로그아웃하지 못했습니다. 다시 시도해 주세요.
+          </p>
+        )}
         <AdminAssistant />
       </AdminLayout>
     );
