@@ -33,6 +33,27 @@ type AdminSupabaseClient = NonNullable<
   Awaited<ReturnType<typeof createAdminSupabaseClient>>
 >;
 
+// Only accept HTTPS Google-hosted profile images. Never use these values for authorization.
+function getGoogleProfileImage(candidates: unknown[]): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    try {
+      const url = new URL(candidate.trim());
+      if (
+        url.protocol === "https:" &&
+        !url.username && !url.password && !url.port &&
+        (url.hostname === "googleusercontent.com" ||
+          url.hostname.endsWith(".googleusercontent.com"))
+      ) {
+        return url.href;
+      }
+    } catch {
+      // Try the next profile image field.
+    }
+  }
+  return null;
+}
+
 // Authorization is independent of the legacy Auth.js session.
 // Never grant access from getSession() or user-editable metadata.
 export async function getAdminSession(client?: AdminSupabaseClient) {
@@ -65,19 +86,14 @@ export async function getAdminSession(client?: AdminSupabaseClient) {
   const name = typeof metadata.full_name === "string"
     ? metadata.full_name
     : typeof metadata.name === "string" ? metadata.name : null;
-  const avatar = typeof metadata.avatar_url === "string" ? metadata.avatar_url : null;
-  let image: string | null = null;
-  if (avatar) {
-    try {
-      const url = new URL(avatar);
-      if (url.protocol === "https:" &&
-          (url.hostname === "googleusercontent.com" || url.hostname.endsWith(".googleusercontent.com"))) {
-        image = url.href;
-      }
-    } catch {
-      // Invalid profile image: use the existing sidebar fallback.
-    }
-  }
+  // Google identity metadata is preferred; user metadata is a display-only fallback.
+  const googleIdentity = user.identities?.find((identity) => identity.provider === "google");
+  const image = getGoogleProfileImage([
+    googleIdentity?.identity_data?.avatar_url,
+    googleIdentity?.identity_data?.picture,
+    metadata.avatar_url,
+    metadata.picture,
+  ]);
   return { user: { id: user.id, email: user.email, name, image } };
 }
 

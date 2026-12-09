@@ -26,12 +26,16 @@ import "streamdown/styles.css";
 
 export default function ToolsAssistantThread({
   chat,
+  controls,
+  requestBody,
 }: {
   chat: ReturnType<typeof useToolsAssistantChat>;
+  controls?: ReactNode;
+  requestBody?: Record<string, string>;
 }): ReactNode {
   const { messages, sendMessage, status, regenerate, error } = chat;
   const sectionRef = useRef<HTMLElement>(null);
-  const composer = useToolsAssistantComposer(sectionRef);
+  const composer = useToolsAssistantComposer(sectionRef, controls != null);
   const composerAreaRef = useRef<HTMLDivElement>(null);
   const isBusy = status === "submitted" || status === "streaming";
 
@@ -125,7 +129,11 @@ export default function ToolsAssistantThread({
     }
 
     if (!message.trim()) return;
-    void sendMessage({ text: message });
+    if (requestBody) {
+      void sendMessage({ text: message }, { body: requestBody });
+    } else {
+      void sendMessage({ text: message });
+    }
   };
 
   // 사용자 메시지를 입력창에 다시 불러오기
@@ -136,7 +144,10 @@ export default function ToolsAssistantThread({
   // 마지막 AI 응답 재생성 (임시 데이터 스트리밍)
   const handleRetry = (id: string) => {
     if (isBusy || id !== lastMessageId) return;
-    void regenerate({ messageId: id });
+    void regenerate({
+      messageId: id,
+      ...(requestBody ? { body: requestBody } : {}),
+    });
   };
 
   return (
@@ -235,7 +246,11 @@ export default function ToolsAssistantThread({
       {/* 채팅 입력창 */}
       <div ref={composerAreaRef} className={`shrink-0`}>
         <ToolsInner>
-          <ToolsAssistantComposer composer={composer} onSubmit={handleSubmit} />
+          <ToolsAssistantComposer
+            composer={composer}
+            onSubmit={handleSubmit}
+            controls={controls}
+          />
         </ToolsInner>
       </div>
     </section>

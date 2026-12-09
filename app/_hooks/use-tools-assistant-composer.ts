@@ -1,7 +1,8 @@
 "use client";
 
 import type { RefObject } from "react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 const EXPAND_TRIGGER_ROWS = 5;
 const MAX_ROWS = 9;
@@ -17,6 +18,7 @@ const MOBILE_EXPANDED_RATIO = 768 / 956;
 
 export function useToolsAssistantComposer(
   sectionRef: RefObject<HTMLElement | null>,
+  hasControls = false,
 ) {
   const [message, setMessage] = useState("");
   const [isExpanded, setIsExpanded] = useState(false);
@@ -28,11 +30,26 @@ export function useToolsAssistantComposer(
     wideHeight: ROW_HEIGHT,
     paddedHeight: ROW_HEIGHT,
     isDesktop: false,
+    isMobile: false,
   });
 
   const singleMeasureRef = useRef<HTMLTextAreaElement>(null);
   const wideMeasureRef = useRef<HTMLTextAreaElement>(null);
   const paddedMeasureRef = useRef<HTMLTextAreaElement>(null);
+
+  // Never commit input geometry while the native IME is composing.
+  // Consecutive Korean compositionend/start events can occur in one task.
+  const composingRef = useRef(false);
+  const scheduleMeasureRef = useRef<(() => void) | null>(null);
+  const setCompositionActive = useCallback((active: boolean) => {
+    if (!hasControls) return;
+    composingRef.current = active;
+    if (!active) scheduleMeasureRef.current?.();
+  }, [hasControls]);
+
+  // 관리자 모바일 입력창은 기본 1줄과 독립적인 하단 버튼 행을 사용한다.
+  const isMobileWithControls = hasControls && measurement.isMobile;
+  const minRows = 1;
 
   // 전체 화면 높이
   const viewportHeight = measurement.viewportHeight;
@@ -45,7 +62,7 @@ export function useToolsAssistantComposer(
   // 확대 상태에서 실제 입력 영역에 할당할 높이
   const expandedInputHeight = measurement.sectionHeight
     ? Math.max(
-        ROW_HEIGHT,
+        minRows * ROW_HEIGHT,
         measurement.isDesktop
           ? Math.min(
               EXPANDED_MAX_ROWS,
@@ -66,7 +83,7 @@ export function useToolsAssistantComposer(
   // 확대 상태에서 표시할 수 있는 최대 줄 수
   const expandedRows = Math.min(
     EXPANDED_MAX_ROWS,
-    Math.max(1, Math.floor(expandedInputHeight / ROW_HEIGHT)),
+    Math.max(minRows, Math.floor(expandedInputHeight / ROW_HEIGHT)),
   );
 
   // 일반 상태에서 표시할 수 있는 최대 줄 수
@@ -74,7 +91,7 @@ export function useToolsAssistantComposer(
     ? Math.min(
         MAX_ROWS,
         Math.max(
-          1,
+          minRows,
           Math.floor(
             (measurement.sectionHeight -
               COMPOSER_CHROME_HEIGHT -
@@ -87,7 +104,8 @@ export function useToolsAssistantComposer(
     : MAX_ROWS;
 
   // 일반 상태의 여러 줄 입력 여부
-  const normalMultiline = measurement.singleHeight > ROW_HEIGHT + 1;
+  const normalMultiline =
+    isMobileWithControls || measurement.singleHeight > ROW_HEIGHT + 1;
 
   // 현재 여러 줄 입력 여부
   const isMultiline = isExpanded || normalMultiline;
@@ -108,7 +126,7 @@ export function useToolsAssistantComposer(
       normalExpandable ? measurement.paddedHeight : measurement.wideHeight,
       normalRows * ROW_HEIGHT,
     ),
-    Math.min(2, normalRows) * ROW_HEIGHT,
+    Math.min(hasControls ? minRows : 2, normalRows) * ROW_HEIGHT,
   );
 
   // 현재 입력 영역의 높이
@@ -116,9 +134,12 @@ export function useToolsAssistantComposer(
     ? expandedInputHeight
     : normalInputHeight;
 
+  // 모바일의 기본 버튼 행 높이는 최초 CSS 렌더링부터 적용한다.
+  const normalMobileComposerHeight = normalInputHeight + COMPOSER_CHROME_HEIGHT;
+
   // 일반 상태의 Composer 전체 높이
   const normalComposerHeight = normalMultiline
-    ? normalInputHeight + COMPOSER_CHROME_HEIGHT
+    ? normalMobileComposerHeight
     : COMPOSER_CHROME_HEIGHT - 8;
 
   // 입력 내용 및 화면 크기에 따른 높이 측정
@@ -137,9 +158,14 @@ export function useToolsAssistantComposer(
     if (!single || !wide || !padded) return;
 
     const desktopMedia = window.matchMedia("(min-width: 80rem)");
+    const mobileMedia = window.matchMedia("(width < 48rem)");
 
     const measure = () => {
-      if (!single.clientWidth || !wide.clientWidth || !padded.clientWidth) {
+      if (
+        (!(hasControls && mobileMedia.matches) && !single.clientWidth) ||
+        !wide.clientWidth ||
+        !padded.clientWidth
+      ) {
         return;
       }
 
@@ -156,6 +182,7 @@ export function useToolsAssistantComposer(
         wideHeight: wide.scrollHeight,
         paddedHeight: padded.scrollHeight,
         isDesktop: desktopMedia.matches,
+        isMobile: mobileMedia.matches,
       };
 
       setMeasurement((prev) =>
@@ -164,20 +191,39 @@ export function useToolsAssistantComposer(
         prev.singleHeight === next.singleHeight &&
         prev.wideHeight === next.wideHeight &&
         prev.paddedHeight === next.paddedHeight &&
-        prev.isDesktop === next.isDesktop
+        prev.isDesktop === next.isDesktop &&
+        prev.isMobile === next.isMobile
           ? prev
           : next,
       );
     };
 
-    measure();
+    // Only the controls-enabled composer defers geometry. Keep the original
+    // synchronous measurement path for /tools and other default instances.
+    let frame: number | null = null;
+    const scheduleMeasure = () => {
+      if (!hasControls) {
+        measure();
+        return;
+      }
+      if (composingRef.current || frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        if (composingRef.current) return;
+        // Commit in the checked frame, not in a later concurrent render that
+        // might overlap the next compositionstart. Never called in an effect.
+        flushSync(measure);
+      });
+    };
+    scheduleMeasureRef.current = hasControls ? scheduleMeasure : null;
+    scheduleMeasure();
 
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(scheduleMeasure);
 
     if (section) {
       observer.observe(section);
     } else {
-      window.addEventListener("resize", measure);
+      window.addEventListener("resize", scheduleMeasure);
     }
 
     if (header) {
@@ -188,34 +234,42 @@ export function useToolsAssistantComposer(
     observer.observe(wide);
     observer.observe(padded);
 
-    desktopMedia.addEventListener("change", measure);
-    document.fonts.addEventListener("loadingdone", measure);
+    desktopMedia.addEventListener("change", scheduleMeasure);
+    mobileMedia.addEventListener("change", scheduleMeasure);
+    document.fonts.addEventListener("loadingdone", scheduleMeasure);
 
     return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      scheduleMeasureRef.current = null;
       observer.disconnect();
 
       if (!section) {
-        window.removeEventListener("resize", measure);
+        window.removeEventListener("resize", scheduleMeasure);
       }
 
-      desktopMedia.removeEventListener("change", measure);
-      document.fonts.removeEventListener("loadingdone", measure);
+      desktopMedia.removeEventListener("change", scheduleMeasure);
+      mobileMedia.removeEventListener("change", scheduleMeasure);
+      document.fonts.removeEventListener("loadingdone", scheduleMeasure);
     };
-  }, [message, sectionRef]);
+  }, [message, sectionRef, hasControls]);
 
   return {
     message,
     setMessage,
+    setCompositionActive,
     isExpanded,
     setIsExpanded,
     singleMeasureRef,
     wideMeasureRef,
     paddedMeasureRef,
     expandedRows,
+    minRows,
+    isMobileWithControls,
     isMultiline,
     isExpandable,
     maxRows,
     composerInputHeight,
     normalComposerHeight,
+    normalMobileComposerHeight,
   };
 }

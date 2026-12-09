@@ -8,13 +8,15 @@ import { useRef } from "react";
 export default function ToolsAssistantIntro({
   onSubmit,
   title = "How can I help you?",
+  controls,
 }: {
   onSubmit: (message: string) => void;
   title?: string;
+  controls?: ReactNode;
 }): ReactNode {
   const sectionRef = useRef<HTMLElement>(null);
-  const composer = useToolsAssistantComposer(sectionRef);
-  const { isExpanded, normalComposerHeight } = composer;
+  const composer = useToolsAssistantComposer(sectionRef, controls != null);
+  const { isExpanded, normalComposerHeight, normalMobileComposerHeight } = composer;
 
   return (
     <section
@@ -28,9 +30,11 @@ export default function ToolsAssistantIntro({
           style={
             {
               "--normal-composer-height": `${normalComposerHeight}px`,
+              "--normal-mobile-composer-height": `${normalMobileComposerHeight}px`,
             } as CSSProperties
           }
           className={`h-[max(0px,calc(100%-var(--normal-composer-height)-24px))] flex justify-center items-center overflow-hidden
+            ${controls != null ? "max-md:h-[max(0px,calc(100%-var(--normal-mobile-composer-height)-24px))]" : ""}
             xl:h-[max(0px,calc((100%-var(--normal-composer-height))/2))] xl:items-end`}
         >
           <p
@@ -49,7 +53,11 @@ export default function ToolsAssistantIntro({
         <div aria-hidden="true" className={`flex-1`} />
 
         {/* 채팅 입력창 */}
-        <ToolsAssistantComposer composer={composer} onSubmit={onSubmit} />
+        <ToolsAssistantComposer
+          composer={composer}
+          onSubmit={onSubmit}
+          controls={controls}
+        />
 
         {/* 데스크톱 중앙 정렬을 위한 하단 여유 공간 */}
         <div

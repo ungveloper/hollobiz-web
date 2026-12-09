@@ -55,6 +55,7 @@ type CommonSidebarProps = {
     name: string;
     email: string;
     image?: string | null;
+    imageReferrerPolicy?: "no-referrer";
     fallback: string;
   };
   logoutAction?: () => Promise<void>;
@@ -170,19 +171,41 @@ export default function CommonSidebar({
                     data-size="default"
                     className={`group/avatar relative flex size-8 shrink-0 select-none after:absolute after:inset-0 after:rounded-full after:border after:border-border after:mix-blend-darken data-[size=lg]:size-10 data-[size=sm]:size-6 dark:after:mix-blend-lighten h-8 w-8 rounded-lg`}
                   >
-                    {account.image && (
-                      <Avatar.Image
-                        alt={account.name}
-                        data-slot="avatar-image"
-                        className={`aspect-square size-full rounded-full object-cover`}
-                        src={account.image}
-                      />
+                    {account.imageReferrerPolicy ? (
+                      <>
+                        <Avatar.Fallback
+                          className={`absolute inset-0 flex size-full items-center justify-center rounded-lg bg-muted text-xs`}
+                        >
+                          {account.fallback}
+                        </Avatar.Fallback>
+                        {account.image && (
+                          <Avatar.Image
+                            keepMounted
+                            referrerPolicy={account.imageReferrerPolicy}
+                            alt={account.name}
+                            data-slot="avatar-image"
+                            className={`absolute inset-0 aspect-square size-full rounded-full object-cover data-loading:invisible data-error:invisible`}
+                            src={account.image}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {account.image && (
+                          <Avatar.Image
+                            alt={account.name}
+                            data-slot="avatar-image"
+                            className={`aspect-square size-full rounded-full object-cover`}
+                            src={account.image}
+                          />
+                        )}
+                        <Avatar.Fallback
+                          className={`flex size-full items-center justify-center rounded-lg bg-muted text-xs`}
+                        >
+                          {account.fallback}
+                        </Avatar.Fallback>
+                      </>
                     )}
-                    <Avatar.Fallback
-                      className={`flex size-full items-center justify-center rounded-lg bg-muted text-xs`}
-                    >
-                      {account.fallback}
-                    </Avatar.Fallback>
                   </Avatar.Root>
                   <div
                     className={`grid flex-1 text-left text-sm leading-tight`}

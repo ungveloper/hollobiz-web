@@ -48,6 +48,7 @@ export default function AdminLayout({
             name: accountName,
             email: email || "",
             image,
+            imageReferrerPolicy: "no-referrer",
             fallback: Array.from(accountName)
               .slice(0, 2)
               .join("")
