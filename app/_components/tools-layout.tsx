@@ -1,13 +1,9 @@
 import CommonFooter from "@/app/_components/common-footer";
 import CommonHeader from "@/app/_components/common-header";
+import CommonSidebar from "@/app/_components/common-sidebar";
+import CommonSidebarLayout from "@/app/_components/common-sidebar-layout";
 import ToolsOverlay from "@/app/_components/tools-overlay";
-import ToolsSidebar from "@/app/_components/tools-sidebar";
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-} from "@/app/_shadcn/components/ui/sidebar";
-import { TooltipProvider } from "@/app/_shadcn/components/ui/tooltip";
+import { RECENT_CHAT_PREVIEWS } from "@/app/_data/tools-navs";
 import type { ReactNode } from "react";
 
 export default function ToolsLayout({
@@ -22,45 +18,63 @@ export default function ToolsLayout({
   showFooter?: boolean;
 }): ReactNode {
   const header = showHeader ? <CommonHeader /> : null;
-
   const footer = showFooter ? <CommonFooter /> : null;
 
   const content = (
-    <TooltipProvider>
-      <SidebarProvider>
-        <ToolsSidebar />
-        <SidebarInset
-          id="tools"
-          className={`group/tools-layout [--tools-header-height:--spacing(16)]
-            group-has-data-[collapsible=icon]/sidebar-wrapper:[--tools-header-height:--spacing(12)]`}
-        >
-          <div className={`sticky top-0 z-20 h-0 shrink-0 pointer-events-none`}>
-            <header
-              data-slot="tools-header"
-              className={`absolute inset-x-0 top-0 z-20 h-(--tools-header-height) pointer-events-none flex items-center gap-2 transition-[width,height] ease-linear`}
-            >
-              {/* Header 그라디언트 및 블러 */}
-              <div
-                aria-hidden="true"
-                className={`absolute inset-0 bg-linear-to-b from-background via-background/40 via-45% to-transparent backdrop-blur-sm
-                  mask-[linear-gradient(to_bottom,black_0%,black_15%,rgba(0,0,0,0.8)_55%,rgba(0,0,0,0.3)_75%,transparent_100%)]
-                  group-has-data-[slot=tools-content]/tools-layout:hidden`}
-              />
-
-              <div
-                className={`relative pointer-events-auto px-4 flex items-center gap-2`}
-              >
-                <SidebarTrigger
-                  className={`-ml-1 size-7! rounded-[min(var(--radius-md),12px)]! in-data-[slot=button-group]:rounded-lg!`}
-                />
-              </div>
-            </header>
-          </div>
-
-          {children}
-        </SidebarInset>
-      </SidebarProvider>
-    </TooltipProvider>
+    <CommonSidebarLayout
+      scope="tools"
+      sidebar={
+        <CommonSidebar
+          brand={{
+            name: "홀로기업",
+            subtitle: "업무 도구",
+            href: "/tools",
+            label: "홀로기업 업무 도구",
+          }}
+          navId="tools-sidebar"
+          navLabel="업무 도구 메뉴"
+          groups={[
+            {
+              id: "tools",
+              items: [
+                {
+                  id: "new-chat",
+                  title: "새 채팅",
+                  href: "/tools",
+                  icon: "chat",
+                },
+                {
+                  id: "all-tools",
+                  title: "모든 도구 보기",
+                  href: "/tools/list",
+                  icon: "grid",
+                  active: true,
+                },
+              ],
+            },
+            {
+              id: "recent-chat",
+              label: "최근 대화 기록",
+              hideWhenCollapsed: true,
+              items: RECENT_CHAT_PREVIEWS.map((item) => ({
+                id: item.id,
+                title: item.title,
+                disabled: true,
+                hint: "예시 대화 (저장 및 복원 미연동)",
+              })),
+            },
+          ]}
+          account={{
+            name: "shadcn",
+            email: "m@example.com",
+            image: "https://ui.shadcn.com/avatars/shadcn.jpg",
+            fallback: "CN",
+          }}
+        />
+      }
+    >
+      {children}
+    </CommonSidebarLayout>
   );
 
   if (isOverlay) {

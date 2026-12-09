@@ -1,6 +1,5 @@
 "use client";
 
-import { RECENT_CHAT_PREVIEWS } from "@/app/_data/tools-navs";
 import {
   Sidebar,
   SidebarContent,
@@ -21,17 +20,58 @@ import {
   GalleryVerticalEnd,
   House,
   LayoutGrid,
+  LogOut,
   SquarePen,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
 import { useRef } from "react";
 
-export default function ToolsSidebar(): ReactNode {
+const menuIcons = { chat: SquarePen, grid: LayoutGrid };
+
+type SidebarItem = {
+  id: string;
+  title: string;
+  href?: string;
+  icon?: keyof typeof menuIcons;
+  active?: boolean;
+  disabled?: boolean;
+  hint?: string;
+};
+
+export type CommonSidebarGroup = {
+  id: string;
+  label?: string;
+  hideWhenCollapsed?: boolean;
+  items: SidebarItem[];
+};
+
+type CommonSidebarProps = {
+  brand: { name: string; subtitle: string; href: string; label: string };
+  navId: string;
+  navLabel: string;
+  groups: CommonSidebarGroup[];
+  account: {
+    name: string;
+    email: string;
+    image?: string | null;
+    fallback: string;
+  };
+  logoutAction?: () => Promise<void>;
+};
+
+export default function CommonSidebar({
+  brand,
+  navId,
+  navLabel,
+  groups,
+  account,
+  logoutAction,
+}: CommonSidebarProps) {
   const pathname = usePathname();
   const { setOpenMobile, isMobile } = useSidebar();
   const portalRef = useRef<HTMLDivElement>(null);
+  const logoutFormRef = useRef<HTMLFormElement>(null);
 
   function handleNavigate() {
     if (isMobile) setOpenMobile(false);
@@ -45,9 +85,9 @@ export default function ToolsSidebar(): ReactNode {
             <SidebarMenuItem>
               <SidebarMenuButton
                 size="lg"
-                aria-label="홀로기업 업무 도구"
-                tooltip={{ children: "홀로기업", portalContainer: portalRef }}
-                render={<Link href="/tools" />}
+                aria-label={brand.label}
+                tooltip={{ children: brand.name, portalContainer: portalRef }}
+                render={<Link href={brand.href} />}
                 onClick={handleNavigate}
               >
                 <div
@@ -58,8 +98,8 @@ export default function ToolsSidebar(): ReactNode {
                 <div
                   className={`min-w-0 grid flex-1 text-sm leading-tight text-left group-data-[collapsible=icon]:hidden`}
                 >
-                  <span className={`font-medium truncate`}>홀로기업</span>
-                  <span className={`text-xs truncate`}>업무 도구</span>
+                  <span className={`font-medium truncate`}>{brand.name}</span>
+                  <span className={`text-xs truncate`}>{brand.subtitle}</span>
                 </div>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -67,58 +107,52 @@ export default function ToolsSidebar(): ReactNode {
         </SidebarHeader>
 
         <SidebarContent>
-          <nav id="tools-sidebar" aria-label="업무 도구 메뉴">
-            <SidebarGroup>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    tooltip={{
-                      children: "새 채팅",
-                      portalContainer: portalRef,
-                    }}
-                    render={<Link href="/tools" />}
-                    onClick={handleNavigate}
-                  >
-                    <SquarePen />
-                    <span>새 채팅</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={pathname === "/tools/list"}
-                    aria-current={
-                      pathname === "/tools/list" ? "page" : undefined
-                    }
-                    tooltip={{
-                      children: "모든 도구 보기",
-                      portalContainer: portalRef,
-                    }}
-                    render={<Link href="/tools/list" />}
-                    onClick={handleNavigate}
-                  >
-                    <LayoutGrid />
-                    <span>모든 도구 보기</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroup>
+          <nav id={navId} aria-label={navLabel}>
+            {groups.map((group) => (
+              <SidebarGroup
+                key={group.id}
+                className={
+                  group.hideWhenCollapsed
+                    ? `group-data-[collapsible=icon]:hidden`
+                    : undefined
+                }
+              >
+                {group.label && (
+                  <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+                )}
+                <SidebarMenu>
+                  {group.items.map((item) => {
+                    const Icon = item.icon ? menuIcons[item.icon] : undefined;
+                    const active = item.active && pathname === item.href;
 
-            {/* 실제 대화 저장 및 복원 연동 전 구조 확인용 예시 */}
-            <SidebarGroup className={`group-data-[collapsible=icon]:hidden`}>
-              <SidebarGroupLabel>최근 대화 기록</SidebarGroupLabel>
-              <SidebarMenu>
-                {RECENT_CHAT_PREVIEWS.map((item) => (
-                  <SidebarMenuItem key={item.id}>
-                    <SidebarMenuButton
-                      disabled
-                      title="예시 대화 (저장 및 복원 미연동)"
-                    >
-                      <span>{item.title}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
-            </SidebarGroup>
+                    return (
+                      <SidebarMenuItem key={item.id}>
+                        {item.href && !item.disabled ? (
+                          <SidebarMenuButton
+                            isActive={active}
+                            aria-current={active ? "page" : undefined}
+                            tooltip={{
+                              children: item.title,
+                              portalContainer: portalRef,
+                            }}
+                            render={<Link href={item.href} />}
+                            onClick={handleNavigate}
+                          >
+                            {Icon && <Icon />}
+                            <span>{item.title}</span>
+                          </SidebarMenuButton>
+                        ) : (
+                          <SidebarMenuButton disabled title={item.hint}>
+                            {Icon && <Icon />}
+                            <span>{item.title}</span>
+                          </SidebarMenuButton>
+                        )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroup>
+            ))}
           </nav>
         </SidebarContent>
 
@@ -136,23 +170,27 @@ export default function ToolsSidebar(): ReactNode {
                     data-size="default"
                     className={`group/avatar relative flex size-8 shrink-0 select-none after:absolute after:inset-0 after:rounded-full after:border after:border-border after:mix-blend-darken data-[size=lg]:size-10 data-[size=sm]:size-6 dark:after:mix-blend-lighten h-8 w-8 rounded-lg`}
                   >
-                    <Avatar.Image
-                      alt="shadcn"
-                      data-slot="avatar-image"
-                      className={`aspect-square size-full rounded-full object-cover`}
-                      src="https://ui.shadcn.com/avatars/shadcn.jpg"
-                    />
+                    {account.image && (
+                      <Avatar.Image
+                        alt={account.name}
+                        data-slot="avatar-image"
+                        className={`aspect-square size-full rounded-full object-cover`}
+                        src={account.image}
+                      />
+                    )}
                     <Avatar.Fallback
                       className={`flex size-full items-center justify-center rounded-lg bg-muted text-xs`}
                     >
-                      CN
+                      {account.fallback}
                     </Avatar.Fallback>
                   </Avatar.Root>
                   <div
                     className={`grid flex-1 text-left text-sm leading-tight`}
                   >
-                    <span className={`truncate font-medium`}>shadcn</span>
-                    <span className={`truncate text-xs`}>m@example.com</span>
+                    <span className={`truncate font-medium`}>
+                      {account.name}
+                    </span>
+                    <span className={`truncate text-xs`}>{account.email}</span>
                   </div>
                   <ChevronsUpDown className={`ml-auto size-4`} />
                 </Menu.Trigger>
@@ -172,10 +210,10 @@ export default function ToolsSidebar(): ReactNode {
                             className={`grid flex-1 text-left text-sm leading-tight`}
                           >
                             <span className={`truncate font-medium`}>
-                              shadcn
+                              {account.name}
                             </span>
                             <span className={`truncate text-xs`}>
-                              m@example.com
+                              {account.email}
                             </span>
                           </div>
                         </Menu.GroupLabel>
@@ -191,6 +229,17 @@ export default function ToolsSidebar(): ReactNode {
                           <House className={`size-4`} />
                           홈으로
                         </Menu.LinkItem>
+                        {logoutAction && (
+                          <Menu.Item
+                            onClick={() =>
+                              logoutFormRef.current?.requestSubmit()
+                            }
+                            className={`flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground`}
+                          >
+                            <LogOut className={`size-4`} />
+                            로그아웃
+                          </Menu.Item>
+                        )}
                       </Menu.Group>
                     </Menu.Popup>
                   </Menu.Positioner>
@@ -204,6 +253,9 @@ export default function ToolsSidebar(): ReactNode {
 
       {/* Keep mobile sheets and tooltips inside the native modal, not document.body. */}
       <div ref={portalRef} className={`contents`} />
+      {logoutAction && (
+        <form ref={logoutFormRef} action={logoutAction} hidden />
+      )}
     </>
   );
 }
