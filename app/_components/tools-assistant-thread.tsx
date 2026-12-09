@@ -2,6 +2,7 @@
 
 import ToolsAssistantComposer from "@/app/_components/tools-assistant-composer";
 import ToolsAssistantThreadMessage from "@/app/_components/tools-assistant-thread-message";
+import ToolsInner from "@/app/_components/tools-inner";
 import type { useToolsAssistantChat } from "@/app/_hooks/use-tools-assistant-chat";
 import { useToolsAssistantComposer } from "@/app/_hooks/use-tools-assistant-composer";
 import {
@@ -22,7 +23,6 @@ import {
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 import "streamdown/styles.css";
-import ToolsInner from "@/app/_components/tools-inner";
 
 export default function ToolsAssistantThread({
   chat,
@@ -151,11 +151,11 @@ export default function ToolsAssistantThread({
           <MessageScrollerProvider autoScroll>
             <MessageScroller className={`min-h-0 flex-1`}>
               <MessageScrollerViewport
-                className={`scroll-pt-(--tools-header-height)`}
+                className={`scroll-pt-(--tools-header-height,var(--admin-header-height,0px))`}
               >
                 <MessageScrollerContent
                   aria-busy={isBusy}
-                  className={`mx-auto max-w-tools-content w-full px-4 pt-[calc(var(--tools-header-height)+var(--spacing)*6)] pb-10 flex flex-col gap-8 text-sm`}
+                  className={`mx-auto max-w-tools-content w-full px-4 pt-[calc(var(--tools-header-height,var(--admin-header-height,0px))+var(--spacing)*6)] pb-10 flex flex-col gap-8 text-sm`}
                 >
                   {messages.map((message) => {
                     if (message.role === "system") return null;

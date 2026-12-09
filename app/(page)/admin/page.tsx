@@ -1,3 +1,4 @@
+import AdminAssistant from "@/app/_components/admin-assistant";
 import AdminLayout from "@/app/_components/admin-layout";
 import {
   getAdminSession,
@@ -48,15 +49,7 @@ async function AdminContent({
         image={session.user.image}
         logoutAction={logout}
       >
-        <section
-          className={`w-full pt-(--admin-header-height) px-4 pb-4 flex flex-col gap-2
-            xl:px-6`}
-        >
-          <h1 className={`font-semibold text-2xl`}>관리자</h1>
-          <p className={`text-sm text-muted-foreground`}>
-            관리자 인증이 완료되었습니다.
-          </p>
-        </section>
+        <AdminAssistant />
       </AdminLayout>
     );
   }

@@ -7,8 +7,10 @@ import { useRef } from "react";
 
 export default function ToolsAssistantIntro({
   onSubmit,
+  title = "How can I help you?",
 }: {
   onSubmit: (message: string) => void;
+  title?: string;
 }): ReactNode {
   const sectionRef = useRef<HTMLElement>(null);
   const composer = useToolsAssistantComposer(sectionRef);
@@ -17,7 +19,7 @@ export default function ToolsAssistantIntro({
   return (
     <section
       ref={sectionRef}
-      className={`h-dvh pt-(--tools-header-height) grid grid-cols-1 grid-rows-[minmax(0,1fr)]
+      className={`h-dvh pt-(--tools-header-height,var(--admin-header-height,0px)) grid grid-cols-1 grid-rows-[minmax(0,1fr)]
         xl:px-0 xl:pb-16`}
     >
       {/* 독립적인 인트로 문구 영역 */}
@@ -36,7 +38,7 @@ export default function ToolsAssistantIntro({
               ${isExpanded ? "invisible" : "visible"}
               xl:py-6`}
           >
-            How can I help you?
+            {title}
           </p>
         </div>
       </div>

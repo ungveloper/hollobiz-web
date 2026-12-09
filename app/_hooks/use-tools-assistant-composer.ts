@@ -130,7 +130,9 @@ export function useToolsAssistantComposer(
 
     const header = section
       ?.closest<HTMLElement>('[data-slot="sidebar-inset"]')
-      ?.querySelector<HTMLElement>('[data-slot="tools-header"]');
+      ?.querySelector<HTMLElement>(
+        '[data-slot="tools-header"], [data-slot="admin-header"]',
+      );
 
     if (!single || !wide || !padded) return;
 
