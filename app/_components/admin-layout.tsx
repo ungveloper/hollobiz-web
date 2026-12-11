@@ -1,20 +1,27 @@
+"use client";
+
+import AdminAssistant, { type AdminAssistantHandle } from "@/app/_components/admin-assistant";
+import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
 import CommonSidebar from "@/app/_components/common-sidebar";
 import CommonSidebarLayout from "@/app/_components/common-sidebar-layout";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 export default function AdminLayout({
   children,
+  initialPreferences,
   name,
   email,
   image,
   logoutAction,
 }: {
   children: ReactNode;
+  initialPreferences: AdminAssistantPreferences;
   name?: string | null;
   email?: string | null;
   image?: string | null;
   logoutAction: () => Promise<void>;
 }): ReactNode {
+  const assistantRef = useRef<AdminAssistantHandle>(null);
   const accountName = name?.trim() || email?.split("@")[0] || "관리자";
 
   return (
@@ -30,6 +37,11 @@ export default function AdminLayout({
           }}
           navId="admin-sidebar"
           navLabel="관리자 메뉴"
+          onActiveItemClick={(id) => {
+            if (id !== "learning" || !assistantRef.current) return false;
+            assistantRef.current.requestNewChat();
+            return true;
+          }}
           groups={[
             {
               id: "admin",
@@ -59,6 +71,7 @@ export default function AdminLayout({
       }
     >
       {children}
+      <AdminAssistant ref={assistantRef} initialPreferences={initialPreferences} />
     </CommonSidebarLayout>
   );
 }

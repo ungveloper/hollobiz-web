@@ -1,4 +1,3 @@
-import AdminAssistant from "@/app/_components/admin-assistant";
 import AdminLayout from "@/app/_components/admin-layout";
 import {
   createAdminSupabaseClient,
@@ -49,6 +48,7 @@ async function AdminContent({
     const { preferences, available } = await readAdminAssistantPreferences(supabase, session.user.id);
     return (
       <AdminLayout
+        initialPreferences={preferences}
         name={session.user.name}
         email={session.user.email}
         image={session.user.image}
@@ -64,7 +64,6 @@ async function AdminContent({
             저장된 채팅 설정을 불러오지 못했습니다.
           </p>
         )}
-        <AdminAssistant initialPreferences={preferences} />
       </AdminLayout>
     );
   }

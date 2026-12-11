@@ -6,16 +6,28 @@ import type {
   AdminClientId,
   AdminMinimumRole,
 } from "@/app/_lib/admin-assistant-preferences";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/app/_shadcn/components/ui/alert-dialog";
 import { toast } from "@/app/_shadcn/components/ui/toast";
 import ToolsAssistantIntro from "@/app/_components/tools-assistant-intro";
 import ToolsAssistantThread from "@/app/_components/tools-assistant-thread";
 import ToolsInner from "@/app/_components/tools-inner";
 import { useAdminAssistantChat } from "@/app/_hooks/use-admin-assistant-chat";
-import type { ReactNode } from "react";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 
-export default function AdminAssistant({ initialPreferences }: {
+export type AdminAssistantHandle = { requestNewChat: () => void };
+
+export default function AdminAssistant({ initialPreferences, ref }: {
   initialPreferences: AdminAssistantPreferences;
+  ref?: Ref<AdminAssistantHandle>;
 }): ReactNode {
   const [conversation, setConversation] = useState(0);
   const [preferences, setPreferences] = useState(initialPreferences);
@@ -51,6 +63,7 @@ export default function AdminAssistant({ initialPreferences }: {
   return (
     <AdminConversation
       key={conversation}
+      ref={ref}
       clientId={preferences.clientId}
       minimumRole={preferences.minimumRole}
       onClientChange={(clientId) => updatePreferences({ clientId })}
@@ -61,12 +74,14 @@ export default function AdminAssistant({ initialPreferences }: {
 }
 
 function AdminConversation({
+  ref,
   clientId,
   minimumRole,
   onClientChange,
   onRoleChange,
   onNewChat,
 }: {
+  ref?: Ref<AdminAssistantHandle>;
   clientId: AdminClientId;
   minimumRole: AdminMinimumRole;
   onClientChange: (value: AdminClientId) => void;
@@ -75,6 +90,9 @@ function AdminConversation({
 }): ReactNode {
   const [initialMessage, setInitialMessage] = useState<string | null>(null);
   const chat = useAdminAssistantChat();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const introSectionRef = useRef<HTMLElement>(null);
   const locked = initialMessage !== null;
   const busy = chat.status === "submitted" || chat.status === "streaming";
   // 현재는 UI 검증용 요청 정보이며 실제 권한을 부여하지 않는다.
@@ -87,6 +105,58 @@ function AdminConversation({
     void chat.sendMessage({ text: message }, { body: requestBody });
   };
 
+  const hasIntroDraft = useCallback(() => {
+    // Read only the real input, not the hidden measurement textareas.
+    // The native admin textarea is uncontrolled; read its latest DOM value.
+    return (introSectionRef.current?.querySelector<HTMLTextAreaElement>(
+      "[data-composer-input] textarea",
+    )?.value.length ?? 0) > 0;
+  }, []);
+
+  const requestNewChat = useCallback(() => {
+    if (locked || hasIntroDraft()) setConfirmOpen(true);
+    else onNewChat();
+  }, [locked, hasIntroDraft, onNewChat]);
+
+  useEffect(() => {
+    const section = introSectionRef.current;
+    let listening = false;
+    const shouldProtect = () => locked || hasIntroDraft();
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!shouldProtect()) return;
+      event.preventDefault();
+      // Native browser confirmation; custom dialog text is not supported.
+      event.returnValue = true;
+    };
+
+    const syncProtection = () => {
+      const protect = shouldProtect();
+      if (protect === listening) return;
+      if (protect) window.addEventListener("beforeunload", handleBeforeUnload);
+      else window.removeEventListener("beforeunload", handleBeforeUnload);
+      listening = protect;
+    };
+
+    // Native input events cover typing, paste, deletion and IME composition.
+    // No input state update, focus change or layout measurement is performed.
+    section?.addEventListener("input", syncProtection, true);
+    syncProtection();
+
+    return () => {
+      section?.removeEventListener("input", syncProtection, true);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [locked, hasIntroDraft]);
+
+  useImperativeHandle(ref, () => ({ requestNewChat }), [requestNewChat]);
+
+  const confirmNewChat = () => {
+    if (busy) void chat.stop();
+    setConfirmOpen(false);
+    onNewChat();
+  };
+
   const controls = (
     <AdminAssistantSelectors
       clientId={clientId}
@@ -95,23 +165,45 @@ function AdminConversation({
       onRoleChange={onRoleChange}
       locked={locked}
       busy={busy}
-      onNewChat={onNewChat}
+      onNewChat={requestNewChat}
     />
   );
 
-  return initialMessage === null ? (
-    <ToolsInner>
-      <ToolsAssistantIntro
-        title="무엇을 학습할까요?"
-        onSubmit={handleStart}
-        controls={controls}
-      />
-    </ToolsInner>
-  ) : (
-    <ToolsAssistantThread
-      chat={chat}
-      controls={controls}
-      requestBody={requestBody}
-    />
+  return (
+    <>
+      {initialMessage === null ? (
+        <ToolsInner>
+          <ToolsAssistantIntro
+            title="무엇을 학습할까요?"
+            onSubmit={handleStart}
+            controls={controls}
+            inputSectionRef={introSectionRef}
+          />
+        </ToolsInner>
+      ) : (
+        <ToolsAssistantThread
+          chat={chat}
+          controls={controls}
+          requestBody={requestBody}
+        />
+      )}
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent initialFocus={cancelRef}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>새 대화를 시작할까요?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {locked
+                ? "현재 대화 내용과 작성 중인 메시지는 저장되지 않으며, 새 대화를 시작하면 사라집니다."
+                : "작성 중인 메시지는 저장되지 않으며, 새 대화를 시작하면 사라집니다."}
+              {busy && " 진행 중인 답변도 중단됩니다."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel ref={cancelRef}>취소</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmNewChat}>새 대화</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }

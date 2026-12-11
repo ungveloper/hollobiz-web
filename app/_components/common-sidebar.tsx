@@ -59,6 +59,7 @@ type CommonSidebarProps = {
     fallback: string;
   };
   logoutAction?: () => Promise<void>;
+  onActiveItemClick?: (id: string) => boolean;
 };
 
 export default function CommonSidebar({
@@ -68,6 +69,7 @@ export default function CommonSidebar({
   groups,
   account,
   logoutAction,
+  onActiveItemClick,
 }: CommonSidebarProps) {
   const pathname = usePathname();
   const { setOpenMobile, isMobile } = useSidebar();
@@ -137,7 +139,17 @@ export default function CommonSidebar({
                               portalContainer: portalRef,
                             }}
                             render={<Link href={item.href} />}
-                            onClick={handleNavigate}
+                            onClick={(event) => {
+                              // Optional active-page action; keep standard link navigation elsewhere.
+                              if (
+                                !event.defaultPrevented && active && onActiveItemClick &&
+                                event.button === 0 && !event.metaKey && !event.ctrlKey &&
+                                !event.shiftKey && !event.altKey && onActiveItemClick(item.id)
+                              ) {
+                                event.preventDefault();
+                              }
+                              handleNavigate();
+                            }}
                           >
                             {Icon && <Icon />}
                             <span>{item.title}</span>
