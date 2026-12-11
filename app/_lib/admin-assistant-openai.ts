@@ -1,5 +1,6 @@
 import "server-only";
 
+import { estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
 
@@ -16,7 +17,7 @@ const instructions = [
 
 type Usage = { inputTokens: number; outputTokens: number; totalTokens: number };
 type Failure = { ok: false; status: number; code: string };
-type Success = { ok: true; text: string; model: string; usage: Usage | null };
+type Success = { ok: true; text: string; model: string; usage: Usage | null; cost: ReturnType<typeof estimateOpenAIResponseCost> };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -57,6 +58,7 @@ export async function generateAdminAssistantReply(
         instructions,
         input: message,
         max_output_tokens: MAX_OUTPUT_TOKENS,
+        service_tier: "default",
         store: false,
       }),
       cache: "no-store",
@@ -90,6 +92,7 @@ export async function generateAdminAssistantReply(
       ok: true, text,
       model: typeof data.model === "string" ? data.model : config.model,
       usage: parseUsage(data.usage),
+      cost: estimateOpenAIResponseCost(data.model, data.service_tier, data.usage),
     };
   } catch {
     if (timeout.aborted) return { ok: false, status: 504, code: "AI_TIMEOUT" };
@@ -150,6 +153,7 @@ export async function streamAdminAssistantReply(
         instructions,
         input: messages.map(({ role, text }) => ({ role, content: text })),
         max_output_tokens: MAX_OUTPUT_TOKENS,
+        service_tier: "default",
         store: false,
         stream: true,
       }),
@@ -210,6 +214,7 @@ export async function streamAdminAssistantReply(
               clientId: preferences.clientId,
               model: typeof result.model === "string" ? result.model : config.model,
               usage: parseUsage(result.usage),
+              cost: estimateOpenAIResponseCost(result.model, result.service_tier, result.usage),
             } });
             completed = true;
           } else if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {

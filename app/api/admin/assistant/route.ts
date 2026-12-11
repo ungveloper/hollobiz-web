@@ -79,7 +79,7 @@ export async function POST(request: Request) {
     if (!result.ok) return fail(result.status, result.code);
     return Response.json({
       ok: true, clientId: preferences.clientId, minimumRole: preferences.minimumRole,
-      text: result.text, model: result.model, usage: result.usage,
+      text: result.text, model: result.model, usage: result.usage, cost: result.cost,
     }, { headers });
   } catch {
     return fail(503, "SERVICE_UNAVAILABLE");
