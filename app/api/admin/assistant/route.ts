@@ -66,7 +66,7 @@ export async function POST(request: Request) {
       if ("message" in value) return fail(400, "INVALID_REQUEST");
       const messages = parseAdminAssistantMessages(value.messages);
       if (!messages) return fail(400, "INVALID_REQUEST");
-      const result = await streamAdminAssistantReply(preferences, messages, request.signal);
+      const result = await streamAdminAssistantReply(preferences, messages, request.signal, session.user.id);
       return result.ok ? result.response : fail(result.status, result.code);
     }
     if (typeof value.message !== "string" ||
@@ -74,12 +74,12 @@ export async function POST(request: Request) {
       return fail(400, "INVALID_REQUEST");
     }
     // Only the verified platform administrator can access this development endpoint.
-    // No tenant database reads/writes and no authorization derived from minimumRole.
-    const result = await generateAdminAssistantReply(preferences, value.message.trim(), request.signal);
+    // The billing ledger is server-selected; minimumRole never grants authorization.
+    const result = await generateAdminAssistantReply(preferences, value.message.trim(), request.signal, session.user.id);
     if (!result.ok) return fail(result.status, result.code);
     return Response.json({
       ok: true, clientId: preferences.clientId, minimumRole: preferences.minimumRole,
-      text: result.text, model: result.model, usage: result.usage, cost: result.cost,
+      billingRequestId: result.billingRequestId, text: result.text, model: result.model, usage: result.usage, cost: result.cost,
     }, { headers });
   } catch {
     return fail(503, "SERVICE_UNAVAILABLE");

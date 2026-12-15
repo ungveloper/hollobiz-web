@@ -1,5 +1,6 @@
 import "server-only";
 
+import { startAdminBillingRequest, type BillingOutcome, type BillingRequest } from "@/app/_lib/admin-billing-ledger";
 import { estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
@@ -17,7 +18,7 @@ const instructions = [
 
 type Usage = { inputTokens: number; outputTokens: number; totalTokens: number };
 type Failure = { ok: false; status: number; code: string };
-type Success = { ok: true; text: string; model: string; usage: Usage | null; cost: ReturnType<typeof estimateOpenAIResponseCost> };
+type Success = { ok: true; billingRequestId: string; text: string; model: string; usage: Usage | null; cost: ReturnType<typeof estimateOpenAIResponseCost> };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -36,17 +37,47 @@ function parseUsage(value: unknown): Usage | null {
   return { inputTokens: input_tokens, outputTokens: output_tokens, totalTokens: total_tokens };
 }
 
+const BILLING_START_FAILURE = { ok: false, status: 503, code: "BILLING_START_FAILED" } as const;
+const BILLING_FINISH_FAILURE = { ok: false, status: 503, code: "BILLING_FINISH_FAILED" } as const;
+
+function providerOutcome(provider: Record<string, unknown> | null): BillingOutcome {
+  switch (provider?.status) {
+    case "completed": return { status: "completed", reason: "PROVIDER_USAGE_MISSING", provider };
+    case "failed": return { status: "failed", reason: "PROVIDER_FAILED", provider };
+    case "incomplete": return { status: "failed", reason: "PROVIDER_INCOMPLETE", provider };
+    case "cancelled": return { status: "cancelled", reason: "PROVIDER_CANCELLED", provider };
+    default: return { status: "unknown", reason: "PROVIDER_TERMINAL_STATUS_MISSING", provider };
+  }
+}
+
+function interrupted(signal: AbortSignal, timeout: AbortSignal, provider?: Record<string, unknown> | null): BillingOutcome {
+  if (signal.aborted) return { status: "cancelled", reason: "REQUEST_ABORTED", provider };
+  if (timeout.aborted) return { status: "unknown", reason: "AI_TIMEOUT", provider };
+  return { status: "unknown", reason: "PROVIDER_RESULT_UNKNOWN", provider };
+}
+
+async function billingFailure(billing: BillingRequest, outcome: BillingOutcome, failure: Failure): Promise<Failure> {
+  return await billing.finish(outcome) ? failure : BILLING_FINISH_FAILURE;
+}
+
 // Only call after verifying the central administrator session.
 // The minimum role is a proposed knowledge classification, not a permission grant.
 export async function generateAdminAssistantReply(
   preferences: AdminAssistantPreferences,
   message: string,
   signal: AbortSignal,
+  actorUserId: string,
 ): Promise<Success | Failure> {
   const config = getClientOpenAIConfig(preferences.clientId);
   if (!config) return { ok: false, status: 503, code: "CLIENT_NOT_CONFIGURED" };
+  if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
+  const billing = await startAdminBillingRequest(preferences.clientId, actorUserId, "json", config.model);
+  if (!billing) return BILLING_START_FAILURE;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  let provider: Record<string, unknown> | null = null;
+  let outcome: BillingOutcome | null = null;
   try {
+    if (signal.aborted) return await billingFailure(billing, interrupted(signal, timeout), { ok: false, status: 408, code: "REQUEST_ABORTED" });
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: {
@@ -68,13 +99,15 @@ export async function generateAdminAssistantReply(
     if (!response.ok) {
       // Do not expose provider error bodies, headers, or credentials.
       await response.body?.cancel().catch(() => undefined);
-      return response.status === 429
+      return await billingFailure(billing, { status: "failed", reason: "PROVIDER_HTTP_ERROR" }, response.status === 429
         ? { ok: false, status: 429, code: "AI_RATE_LIMITED" }
-        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" };
+        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" });
     }
     const data = record(await response.json());
+    provider = data;
+    outcome = providerOutcome(data);
     if (!data || data.status !== "completed" || !Array.isArray(data.output)) {
-      return { ok: false, status: 502, code: "AI_INCOMPLETE_RESPONSE" };
+      return await billingFailure(billing, outcome, { ok: false, status: 502, code: "AI_INCOMPLETE_RESPONSE" });
     }
     const parts: string[] = [];
     for (const item of data.output) {
@@ -87,17 +120,19 @@ export async function generateAdminAssistantReply(
       }
     }
     const text = parts.join("\n");
-    if (!text.trim()) return { ok: false, status: 502, code: "AI_EMPTY_RESPONSE" };
+    if (!text.trim()) return await billingFailure(billing, outcome, { ok: false, status: 502, code: "AI_EMPTY_RESPONSE" });
+    if (!await billing.finish(outcome)) return BILLING_FINISH_FAILURE;
     return {
-      ok: true, text,
+      ok: true, billingRequestId: billing.requestId, text,
       model: typeof data.model === "string" ? data.model : config.model,
       usage: parseUsage(data.usage),
       cost: estimateOpenAIResponseCost(data.model, data.service_tier, data.usage),
     };
   } catch {
-    if (timeout.aborted) return { ok: false, status: 504, code: "AI_TIMEOUT" };
-    if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
-    return { ok: false, status: 502, code: "AI_PROVIDER_ERROR" };
+    return await billingFailure(billing, outcome ?? interrupted(signal, timeout, provider),
+      signal.aborted ? { ok: false, status: 408, code: "REQUEST_ABORTED" }
+        : timeout.aborted ? { ok: false, status: 504, code: "AI_TIMEOUT" }
+        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" });
   }
 }
 
@@ -134,13 +169,20 @@ export async function streamAdminAssistantReply(
   preferences: AdminAssistantPreferences,
   messages: AdminAssistantMessage[],
   signal: AbortSignal,
+  actorUserId: string,
 ): Promise<Failure | { ok: true; response: Response }> {
   const config = getClientOpenAIConfig(preferences.clientId);
   if (!config) return { ok: false, status: 503, code: "CLIENT_NOT_CONFIGURED" };
+  if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
+  const billing = await startAdminBillingRequest(preferences.clientId, actorUserId, "stream", config.model);
+  if (!billing) return BILLING_START_FAILURE;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  let provider: Record<string, unknown> | null = null;
+  let outcome: BillingOutcome | null = null;
   const cancellation = new AbortController();
   const upstreamSignal = AbortSignal.any([signal, timeout, cancellation.signal]);
   try {
+    if (signal.aborted) return await billingFailure(billing, interrupted(signal, timeout), { ok: false, status: 408, code: "REQUEST_ABORTED" });
     const upstream = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: {
@@ -163,9 +205,9 @@ export async function streamAdminAssistantReply(
     });
     if (!upstream.ok || !upstream.body || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
       await upstream.body?.cancel().catch(() => undefined);
-      return upstream.status === 429
+      return await billingFailure(billing, { status: upstream.ok ? "unknown" : "failed", reason: upstream.ok ? "PROVIDER_STREAM_INVALID" : "PROVIDER_HTTP_ERROR" }, upstream.status === 429
         ? { ok: false, status: 429, code: "AI_RATE_LIMITED" }
-        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" };
+        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" });
     }
 
     const reader = upstream.body.getReader();
@@ -173,11 +215,14 @@ export async function streamAdminAssistantReply(
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const textId = crypto.randomUUID();
     let cancelled = false;
+    let resolveCleanup!: () => void;
+    const cleanup = new Promise<void>(resolve => { resolveCleanup = resolve; });
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let textStarted = false;
         let hasText = false;
         let completed = false;
+        let streamFailed = false;
         let buffer = "";
         const emit = (chunk: Record<string, unknown>) => {
           if (!cancelled) controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -188,7 +233,7 @@ export async function streamAdminAssistantReply(
             textStarted = false;
           }
         };
-        const handleEvent = (frame: string) => {
+        const handleEvent = async (frame: string) => {
           const payload = frame.split(/\r?\n/)
             .filter(line => line.startsWith("data:"))
             .map(line => line.slice(5).replace(/^ /, ""))
@@ -197,6 +242,9 @@ export async function streamAdminAssistantReply(
           if (payload === "[DONE]") throw new Error("Incomplete provider stream");
           const event = record(JSON.parse(payload));
           if (!event) throw new Error("Invalid provider event");
+          if (event.type === "response.created" || event.type === "response.in_progress") {
+            provider = record(event.response) ?? provider;
+          }
           if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
             if (typeof event.delta !== "string") throw new Error("Invalid text delta");
             if (!event.delta) return;
@@ -208,26 +256,32 @@ export async function streamAdminAssistantReply(
             emit({ type: "text-delta", id: textId, delta: event.delta });
           } else if (event.type === "response.completed") {
             const result = record(event.response);
+            provider = result ?? provider;
+            outcome = providerOutcome(provider);
             if (result?.status !== "completed" || !hasText) throw new Error("Empty or incomplete response");
+            if (!await billing.finish(outcome)) throw new Error("Billing finalization failed");
             closeText();
             emit({ type: "finish", finishReason: "stop", messageMetadata: {
               clientId: preferences.clientId,
+              billingRequestId: billing.requestId,
               model: typeof result.model === "string" ? result.model : config.model,
               usage: parseUsage(result.usage),
               cost: estimateOpenAIResponseCost(result.model, result.service_tier, result.usage),
             } });
             completed = true;
-          } else if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {
+          } else if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete" || event.type === "response.cancelled") {
+            provider = record(event.response) ?? provider;
+            outcome = event.type === "error" ? { status: "failed", reason: "PROVIDER_STREAM_ERROR", provider } : providerOutcome(provider);
             throw new Error("Provider response failed");
           }
         };
-        const drain = () => {
+        const drain = async () => {
           let boundary = /\r?\n\r?\n/.exec(buffer);
-          while (boundary && !completed) {
+          while (boundary && !completed && !cancelled) {
             if (boundary.index > MAX_SSE_EVENT_LENGTH) throw new Error("Provider event too large");
             const frame = buffer.slice(0, boundary.index);
             buffer = buffer.slice(boundary.index + boundary[0].length);
-            handleEvent(frame);
+            await handleEvent(frame);
             boundary = /\r?\n\r?\n/.exec(buffer);
           }
           if (!completed && buffer.length > MAX_SSE_EVENT_LENGTH) throw new Error("Provider event too large");
@@ -238,33 +292,46 @@ export async function streamAdminAssistantReply(
             const { done, value } = await reader.read();
             if (done) {
               buffer += decoder.decode();
-              drain();
-              if (!completed && buffer.trim()) handleEvent(buffer);
+              await drain();
+              if (!completed && !cancelled && buffer.trim()) await handleEvent(buffer);
               break;
             }
             buffer += decoder.decode(value, { stream: true });
-            drain();
+            await drain();
           }
           if (!completed && !cancelled) throw new Error("Incomplete provider stream");
         } catch {
-          if (!cancelled) {
-            closeText();
-            emit({ type: "error", errorText: STREAM_ERROR });
-          }
+          // A terminal provider event is authoritative even if the browser stops
+          // receiving the answer. Otherwise cancellation/timeout is uncertain cost.
+          streamFailed = true;
         } finally {
-          if (!cancelled) {
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-            controller.close();
+          try {
+            // Stop upstream before waiting for the database. Only this processing
+            // loop decides the outcome, so cancel cannot race a completed event.
+            cancellation.abort();
+            await reader.cancel().catch(() => undefined);
+            try { reader.releaseLock(); } catch { /* Never skip ledger finalization. */ }
+            const saved = await billing.finish(outcome ?? (cancelled
+              ? { status: "cancelled", reason: "REQUEST_ABORTED", provider }
+              : interrupted(signal, timeout, provider)));
+            if (!cancelled) {
+              if (streamFailed || !saved) {
+                closeText();
+                emit({ type: "error", errorText: STREAM_ERROR });
+              }
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            }
+          } finally {
+            resolveCleanup();
           }
-          // Stop upstream consumption on termination or downstream cancellation.
-          await reader.cancel().catch(() => undefined);
-          reader.releaseLock();
         }
       },
-      cancel() {
+      async cancel() {
         cancelled = true;
         cancellation.abort();
-        return reader.cancel().catch(() => undefined);
+        await reader.cancel().catch(() => undefined);
+        await cleanup;
       },
     });
     return { ok: true, response: new Response(stream, { headers: {
@@ -275,8 +342,9 @@ export async function streamAdminAssistantReply(
       "X-Accel-Buffering": "no",
     } }) };
   } catch {
-    if (timeout.aborted) return { ok: false, status: 504, code: "AI_TIMEOUT" };
-    if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
-    return { ok: false, status: 502, code: "AI_PROVIDER_ERROR" };
+    return await billingFailure(billing, outcome ?? interrupted(signal, timeout, provider),
+      signal.aborted ? { ok: false, status: 408, code: "REQUEST_ABORTED" }
+        : timeout.aborted ? { ok: false, status: 504, code: "AI_TIMEOUT" }
+        : { ok: false, status: 502, code: "AI_PROVIDER_ERROR" });
   }
 }

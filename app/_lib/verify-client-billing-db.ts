@@ -1,5 +1,8 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+import { billingSqlState, finalizeBillingRow, insertBillingRow } from "@/app/_lib/admin-billing-ledger";
+
 import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
 import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
 
@@ -56,6 +59,46 @@ begin
 end;
 $$;`;
 
+// Run inside the verification transaction. No test row is committed and no
+// provider request is sent. Check both the estimated-object and SQL NULL paths.
+async function verifyCostWrites(sql: Awaited<ReturnType<ReturnType<typeof createClientBillingConnection>["reserve"]>>,
+  clientId: AdminClientId) {
+  const actor = randomUUID();
+  const estimatedId = randomUUID();
+  const unknownId = randomUUID();
+  const providerId = `verification_${estimatedId}`;
+  await insertBillingRow(sql, estimatedId, clientId, actor, "json", "gpt-6.2-sol");
+  await finalizeBillingRow(sql, estimatedId, clientId, {
+    status: "completed", reason: "VERIFICATION_ONLY", provider: {
+      id: providerId, status: "completed", model: "gpt-6.2-sol", service_tier: "default",
+      usage: { input_tokens: 71, output_tokens: 5, total_tokens: 76,
+        input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 } },
+    },
+  });
+  const [estimated] = await sql<{ valid: boolean }[]>`
+    select coalesce(status = 'completed' and cost_status = 'estimated'
+      and provider_response_id = ${providerId} and provider_model = 'gpt-6.2-sol'
+      and service_tier = 'default' and input_tokens = 71 and output_tokens = 5 and total_tokens = 76
+      and estimated_nano_usd = 192000 and pricing_version = '2026-12-11-standard'
+      and jsonb_typeof(cost_snapshot) = 'object'
+      and cost_snapshot->>'estimatedNanoUsd' = estimated_nano_usd::text
+      and cost_snapshot->>'pricingVersion' = pricing_version
+      and cost_reason is null and finished_at >= started_at, false) as valid
+    from ai_billing.requests where request_id = ${estimatedId} and client_id = ${clientId}`;
+  if (estimated?.valid !== true) throw new Error("ESTIMATED_COST_CHECK_FAILED");
+
+  await insertBillingRow(sql, unknownId, clientId, actor, "stream", "gpt-6.2-sol");
+  await finalizeBillingRow(sql, unknownId, clientId, { status: "unknown", reason: "VERIFICATION_ONLY" });
+  const [unknown] = await sql<{ valid: boolean }[]>`
+    select coalesce(status = 'unknown' and cost_status = 'unavailable'
+      and input_tokens is null and output_tokens is null and total_tokens is null
+      and estimated_nano_usd is null and cost_snapshot is null and pricing_version is null
+      and cost_reason = 'VERIFICATION_ONLY' and finished_at >= started_at, false) as valid
+    from ai_billing.requests where request_id = ${unknownId} and client_id = ${clientId}`;
+  if (unknown?.valid !== true) throw new Error("UNAVAILABLE_COST_CHECK_FAILED");
+}
+
 export async function verifyClientBillingDb(clientId: AdminClientId) {
   let db: ReturnType<typeof createClientBillingConnection>;
   try {
@@ -83,6 +126,9 @@ export async function verifyClientBillingDb(clientId: AdminClientId) {
         await sql`set local statement_timeout = '15s'`;
         await sql`set local lock_timeout = '5s'`;
         await sql.unsafe(verifyWriter);
+        phase = "DB_COST_WRITE_FAILED";
+        await verifyCostWrites(sql, clientId);
+        phase = "DB_ROLLBACK_FAILED";
       } finally {
         // An aborted transaction can also be rolled back. Do not return PASS if rollback fails.
         await sql`rollback`;
@@ -91,12 +137,13 @@ export async function verifyClientBillingDb(clientId: AdminClientId) {
         role: true, tlsVerified: true, rlsActive: true, ownInsertRead: true,
         crossClientInsertDenied: true, noForeignRowsVisible: true,
         finalization: true, finalizedImmutable: true, deleteDenied: true,
-        clientIdUpdateDenied: true, rolledBack: true,
+        clientIdUpdateDenied: true, estimatedCostWrite: true, unavailableCostWrite: true, rolledBack: true,
       } };
     } finally {
       await sql.release();
     }
-  } catch {
+  } catch (error) {
+    console.error("BILLING_DB_VERIFICATION_FAILED", clientId, phase, billingSqlState(error));
     // Never serialize driver errors, SQL text, credentials, certificate paths or host names.
     return { clientId, ok: false as const, code: phase };
   } finally {

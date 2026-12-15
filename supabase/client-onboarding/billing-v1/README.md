@@ -36,3 +36,13 @@
 - `app/api/admin/billing-connection/route.ts` POST는 중앙 인증과 same-origin을 검증한 뒤 두 고정 고객사에 대한 DB 테스트만 실행한다. 홈페이지 관리자 로그인 상태의 개발자 콘솔에서 `fetch('/api/admin/billing-connection',{method:'POST'}).then(async r=>({status:r.status,...await r.json()})).then(console.log)` 실행. 비로그인 상태에서 동일 요청은 401이어야 한다. 다른 origin은 403. GET은 허용하지 않으며 요청 body는 받지 않는다.
 - 각 DB에서 전용 실제 role 확인, RLS 활성, own insert/read, cross-client insert 거절, 완료 처리/완료 후 변경 거절/삭제 거절/client_id 변경 권한 없음 확인 후 ROLLBACK. 다른 고객사 행이 실제로 존재하지 않으면 교차 조회 격리 검증은 제한적이다. 별도 OpenAI 호출 없음. 검증용 라우트는 APP_URL=http://localhost:3000일 때만 동작하며 운영 배포 전에 제거하거나 별도 제한을 검토한다. 이 단계에서는 실제 API 비용 저장 미연결.
 - 실제 응답 200/두 PASS를 확인하기 전 서버 접속 및 RLS 동작을 완료 처리하지 않는다. DB 접속 오류가 발생하면 응답의 안전한 코드만 공유하고 URI/비밀번호/검증값/인증서 경로는 공유하지 않는다. 기존 로그인/채팅 UI 및 `/tools`는 변경하지 않는다.
+
+## STEP 03E-2C-3 — 요청별 사용량 영구 저장
+- 기존 Billing v1 스키마/역할/RLS 및 기존 14개 환경변수 유지. 마이그레이션 없음. `admin-billing-ledger.ts`는 서버 전용 DB 연결로 요청 전 started 행을 커밋하고, 완료/실패/취소/unknown 상태를 별도 트랜잭션에서 종료한다. JSON 및 SSE 모두 중앙 관리자 인증 후 서버에서 clientId/actor UUID/model을 선택한다. 시작 기록 실패 시 OpenAI 호출 금지. 성공 응답에는 billingRequestId를 추가한다(SSE finish metadata 포함). 프롬프트/응답 본문/키는 DB에 저장하지 않는다.
+- provider terminal 상태 completed/failed/incomplete/cancelled의 사용량만 비용 추정에 사용한다. incomplete는 현재 스키마상 failed, 네트워크/타임아웃/terminal 미수신은 unknown, 사용자 중단은 cancelled(실제 과금 중단을 보장하지 않음). provider completed라도 텍스트가 없으면 UI는 오류이나 DB는 provider completed 상태로 기록한다. 비용 확인 불가 시 null 및 사유 기록; 0으로 대체 금지. DB 종료 실패 시 JSON 503/SSE 오류와 안전한 서버 로그, 자동 OpenAI 재호출 금지. 프로세스 종료/연결 단절 시 started 행 또는 commit 결과 미확인이 남을 수 있어 후속 대사/예산 단계에서 처리해야 한다. 아직 예산 집행/청구 대사/운영 동시성 제한은 구현 전.
+- `05-review-usage.sql`은 관리자 SQL Editor에서 최근 비용 행을 조회하는 읽기 전용 검증이다. 실제 UI SSE와 JSON API 각각 두 고객사에서 요청하여 request_mode/client_id/status/tokens/cost 및 request ID를 비교한다. 성공 및 취소 테스트는 실제 OpenAI 과금이 발생할 수 있다. 소스 롤백은 이미 기록된 DB 데이터를 삭제하지 않는다.
+
+## STEP 03E-2C-3-1 비용 저장 검증 보완
+- 기존 `cost_snapshot` JSON.stringify 문자열은 PostgreSQL 드라이버가 jsonb 타입으로 재직렬화할 수 있으므로 `::text::jsonb`로 명시한다. DB 객체 CHECK는 그대로 유지.
+- 관리자 로컬 `/api/admin/billing-connection` POST가 실제 ledger의 동일한 INSERT/UPDATE helper로 estimated 및 unavailable 두 경로를 각각 검증한다. 합성 토큰/응답 ID만 사용하며 provider 호출 없음. JSONB 객체와 정확한 샘플 비용, SQL NULL, 종료 상태 검증 후 전체 ROLLBACK. 기존 11개 검사 외 `estimatedCostWrite`, `unavailableCostWrite` 확인. 가격표 갱신 시 샘플 기대값도 함께 갱신한다.
+- 저장 실패 로그에는 요청 UUID 및 표준 SQLSTATE(없으면 NO_SQLSTATE)만 추가한다. 진단 API는 기존 인증/localhost 제한 유지. 이전 실패 요청은 삭제·재시도·0원 처리하지 않고 별도 대사 대상으로 남긴다.
