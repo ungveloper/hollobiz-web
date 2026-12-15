@@ -40,6 +40,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Private business strategy and locally fetched architecture documents
+# Private business strategy
 /docs/private/
-/docs/architecture/current/

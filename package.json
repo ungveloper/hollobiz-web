@@ -7,10 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "next typegen && tsc --noEmit",
-    "architecture:check": "bash scripts/architecture.sh check",
-    "architecture:sync": "bash scripts/architecture.sh sync",
-    "architecture:accept": "bash scripts/architecture.sh accept"
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.193",
