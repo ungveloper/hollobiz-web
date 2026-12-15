@@ -2,6 +2,7 @@
 
 import { validClientName, validNewClientId, type RegistryAction } from "@/app/_lib/client-registry-validation";
 import AdminClientBudgetSheet from "@/app/_components/admin-client-budget-sheet";
+import { installationBadge, type InstallationRecord, type InstallationVerification } from "@/app/_lib/client-installation-status";
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
 import AdminContent from "@/app/_components/admin-content";
 import { Button } from "@/app/_shadcn/components/ui/button";
@@ -15,16 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/app/_shadcn/components/ui/textarea";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
-type Client = { id: string; display_name: string; status: string; installations: { component: string; state: string; schema_version: number }[] };
+type Client = { id: string; display_name: string; status: string; installations: InstallationRecord[]; last_check?: InstallationVerification | null };
 const statusLabels: Record<string, string> = { draft: "등록 준비", provisioning: "설치 진행", active: "활성", suspended: "중지", failed: "오류", archived: "보관" };
-const installLabels: Record<string, string> = { pending: "대기", prepared: "준비", applied: "적용", verified: "검증 완료", failed: "오류" };
-const installVariants: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
-  pending: "outline",
-  prepared: "secondary",
-  applied: "default",
-  verified: "default",
-  failed: "destructive",
-};
 const errors: Record<string, string> = { UNAUTHORIZED: "관리자 권한이 필요합니다.", CLIENT_EXISTS: "이미 등록된 고객사 ID입니다.", INVALID_REQUEST: "입력값을 확인해 주세요.", NOT_DRAFT: "설치 SQL 발급이 가능한 상태가 아닙니다." };
 async function request(input: RegistryAction) {
   const response = await fetch("/api/admin/clients", { method: "POST", cache: "no-store", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
@@ -120,7 +113,7 @@ export default function AdminClientRegistry() {
                     <TableRow key={`loading-${index}`} aria-hidden="true">
                       <TableCell><div className="grid"><AdminDataSkeleton className="h-5 w-20"/><AdminDataSkeleton className="h-4 w-24"/></div></TableCell>
                       <TableCell><AdminDataSkeleton className="h-5 w-16 rounded-4xl"/></TableCell>
-                      <TableCell><div className="flex flex-col items-start gap-1">{Array.from({length: clients[index]?.installations.length ?? 2}, (_, i) => <div key={i} className="flex h-5 items-center gap-1.5"><AdminDataSkeleton className="h-4 w-12"/><AdminDataSkeleton className="h-5 w-10 rounded-4xl"/></div>)}</div></TableCell>
+                      <TableCell><div className="flex flex-col items-start gap-1">{Array.from({length: clients[index]?.installations.length ?? 2}, (_, i) => <div key={i} className="flex h-5 items-center gap-1.5"><AdminDataSkeleton className="h-4 w-12"/><AdminDataSkeleton className="h-5 w-16 rounded-4xl"/></div>)}</div></TableCell>
                       <TableCell><div className="flex items-center gap-1">{clients[index]?.status === "draft" && validNewClientId(clients[index].id) && <AdminDataSkeleton className="h-9 w-20"/>}<AdminDataSkeleton className="h-9 w-12"/></div></TableCell>
                     </TableRow>
                   )) : clients.map(c => (
@@ -136,12 +129,13 @@ export default function AdminClientRegistry() {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
-                          {c.installations.map(i => (
-                            <div key={i.component} className="flex items-center gap-1.5 text-xs">
+                          {c.installations.map(i => {
+                            const badge = installationBadge(i, c.last_check);
+                            return <div key={i.component} className="flex items-center gap-1.5 text-xs">
                               <span>{i.component === "billing" ? "비용" : "학습"} v{i.schema_version}</span>
-                              <Badge variant={installVariants[i.state] || "outline"}>{installLabels[i.state] || i.state}</Badge>
-                            </div>
-                          ))}
+                              <Badge variant={badge.variant} title={`설치 기록: ${badge.installed}`}>{badge.label}</Badge>
+                            </div>;
+                          })}
                         </div>
                       </TableCell>
                       <TableCell>
@@ -189,9 +183,9 @@ export default function AdminClientRegistry() {
             </CardContent>
           </Card>
         )}
-        <p className="text-xs text-muted-foreground">DB 설치 상태는 중앙 등록 기록입니다. 기존 고객사의 실제 연결 검증 및 예산 관리는 관리 버튼에서 이용할 수 있습니다. 중앙 상태 동기화 및 활성화는 아직 제공되지 않습니다.</p>
+        <p className="text-xs text-muted-foreground">DB 설치 상태에는 최근 연결 검사 결과가 우선 표시됩니다. 설치 이력과 검사 시각은 관리에서 확인할 수 있습니다. 연결 확인은 고객사 활성화를 의미하지 않습니다.</p>
       </div>
-      {selected && <AdminClientBudgetSheet key={selected.id} client={selected} onClose={() => setSelected(null)} />}
+      {selected && <AdminClientBudgetSheet key={selected.id} client={clients.find(c=>c.id===selected.id)??selected} onVerified={reload} onClose={() => setSelected(null)} />}
     </AdminContent>
   );
 }
