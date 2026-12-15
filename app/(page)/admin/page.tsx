@@ -1,14 +1,13 @@
-import AdminLayout from "@/app/_components/admin-layout";
+import { AdminLearningContent } from "@/app/_components/admin-layout";
 import {
   createAdminSupabaseClient,
   getAdminSession,
   startAdminLogin,
-  endAdminSession,
 } from "@/app/_lib/admin-supabase-auth";
 import { readAdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences-server";
 import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
 import { Button } from "@/app/_shadcn/components/ui/button";
-import { Spinner } from "@/app/_shadcn/components/ui/spinner";
+import AdminAuthLoading from "@/app/_components/admin-auth-loading";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -23,12 +22,6 @@ async function login() {
   "use server";
   const url = await startAdminLogin();
   redirect(url ?? "/admin?error=Configuration");
-}
-
-async function logout() {
-  "use server";
-  const signedOut = await endAdminSession();
-  redirect(signedOut ? "/admin" : "/admin?error=SignOut");
 }
 
 type AdminSearchParams = Promise<{ error?: string | string[] }>;
@@ -47,13 +40,7 @@ async function AdminContent({
   if (session?.user && supabase) {
     const { preferences, available } = await readAdminAssistantPreferences(supabase, session.user.id);
     return (
-      <AdminLayout
-        initialPreferences={preferences}
-        name={session.user.name}
-        email={session.user.email}
-        image={session.user.image}
-        logoutAction={logout}
-      >
+      <>
         {error === "SignOut" && (
           <p role="alert" className={`absolute top-(--admin-header-height) left-4 z-20 text-sm text-destructive`}>
             로그아웃하지 못했습니다. 다시 시도해 주세요.
@@ -64,7 +51,8 @@ async function AdminContent({
             저장된 채팅 설정을 불러오지 못했습니다.
           </p>
         )}
-      </AdminLayout>
+        <AdminLearningContent initialPreferences={preferences} />
+      </>
     );
   }
 
@@ -106,7 +94,7 @@ async function AdminContent({
 function AdminLoginFrame({ children }: { children: ReactNode }) {
   return (
     <main
-      id="admin"
+      id="admin-login"
       className={`min-h-dvh px-4 flex justify-center items-center`}
     >
       <section
@@ -124,16 +112,7 @@ export default function AdminPage({
   searchParams: AdminSearchParams;
 }) {
   return (
-    <Suspense
-      fallback={
-        <AdminLoginFrame>
-          <div role="status" className={`flex items-center justify-center gap-2 text-center text-sm text-muted-foreground`}>
-            <Spinner role="presentation" aria-hidden="true" />
-            <span>로그인 상태 확인 중...</span>
-          </div>
-        </AdminLoginFrame>
-      }
-    >
+    <Suspense fallback={<AdminAuthLoading />}>
       <AdminContent searchParams={searchParams} />
     </Suspense>
   );
