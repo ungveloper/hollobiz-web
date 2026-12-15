@@ -20,7 +20,7 @@
 공식 문서: https://supabase.com/docs/guides/database/connecting-to-postgres ; https://supabase.com/docs/guides/database/psql ; https://www.postgresql.org/docs/current/app-psql.html
 
 ## 현재 진행 결정
-외부 psql 연결 테스트는 보류한다. 홈페이지 로그인 기반의 서버 DB 연결 단계에서 통합 검증한다. 기존 전용 역할은 NOLOGIN 상태를 유지한다.
+외부 psql 연결 테스트는 보류한다. 홈페이지 로그인 기반의 서버 DB 연결 단계에서 통합 검증한다. 기존 전용 역할은 연결 준비 전에는 NOLOGIN 상태를 유지한다. 아래 최신 단계에서 제한 계정 LOGIN을 활성화한다.
 
 ## STEP 03E-2C-2A — 서버 연결 정보 준비 (2026-12-15, 최신 절차)
 두 프로젝트의 수정된 preflight 검사 PASS 및 Git 반영 완료. 외부 psql 설치/접속 테스트는 하지 않는다. 기존 위 psql 절차 대신 `04-prepare-server-connection.mjs`를 현재 두 고객사에 사용한다. 향후 동적 고객사 등록 단계에서는 이 절차를 일반화한다.
@@ -29,3 +29,10 @@
 - 클립보드의 SQL을 반드시 해당 프로젝트 SQL Editor에 붙여넣고 전체 실행한다. NOLOGIN/제한 역할/정책 3개를 확인한 후 SCRAM verifier로 암호를 설정하며 LOGIN을 허용한다. verifier도 민감정보이므로 쿼리를 저장/공유하지 말고 실행 후 지우고 클립보드를 비운다. 이미 LOGIN이면 재실행하지 않는다. 실패 시 무조건 재설정하지 말고 오류만 확인한다.
 - `can_login=true`, `bypass_rls=false` 확인 후 다음 고객사 진행. 두 프로젝트 모두 완료 후 홈페이지 기반 서버 연결 검증 단계로 이동. 별도 DB 로그인은 최종 사용자에게 요구하지 않는다. 실제 TLS 연결/RLS 실행 검증, Next.js 드라이버 및 자동 비용 저장은 다음 단계에 구현한다. 앱에는 관리자 postgres URI를 저장하지 않으며 certificate/환경변수/검증값을 커밋하지 않는다.
 - 패치 롤백은 코드 파일만 원복하며 실행 이후의 환경변수/DB LOGIN 변경을 자동 복원하지 않는다. 권한 활성화 후 중지 필요 시 해당 프로젝트 SQL Editor에서 `ALTER ROLE <client>_billing_writer NOLOGIN;` 실행(새 연결 차단, 이미 연결된 세션은 별도 종료 필요). 비밀번호 폐기/재설정은 별도 검증 후 진행한다.
+
+## STEP 03E-2C-2B — Next.js 서버 연결 및 홈페이지 기반 검증
+- 기존 두 고객사 계정 및 환경변수 준비 후 PostgreSQL 드라이버 `postgres@4.3.0`을 정확한 버전으로 설치한다. Node.js 20 이상 필요. 실제 설치 결과의 package.json/package-lock.json 변경을 검토한다.
+- `app/_lib/client-billing-db.ts`는 server-only, 고객사별 Supabase URL과 DB URI project ref/role/포트/호스트/비밀번호 형식/CA 유효성/중앙 프로젝트 매핑을 검사한다. URI를 드라이버에 그대로 전달하지 않고 명시적인 TLS CA/호스트 검증 옵션을 전달한다. 다른 고객사/관리자 연결로 fallback하지 않는다. 현재 Mac 절대경로 인증서를 사용하며 배포 환경에서는 안전한 경로/비밀 설정을 별도 준비해야 한다. SSL 검증 실패 시 우회하지 않는다.
+- `app/api/admin/billing-connection/route.ts` POST는 중앙 인증과 same-origin을 검증한 뒤 두 고정 고객사에 대한 DB 테스트만 실행한다. 홈페이지 관리자 로그인 상태의 개발자 콘솔에서 `fetch('/api/admin/billing-connection',{method:'POST'}).then(async r=>({status:r.status,...await r.json()})).then(console.log)` 실행. 비로그인 상태에서 동일 요청은 401이어야 한다. 다른 origin은 403. GET은 허용하지 않으며 요청 body는 받지 않는다.
+- 각 DB에서 전용 실제 role 확인, RLS 활성, own insert/read, cross-client insert 거절, 완료 처리/완료 후 변경 거절/삭제 거절/client_id 변경 권한 없음 확인 후 ROLLBACK. 다른 고객사 행이 실제로 존재하지 않으면 교차 조회 격리 검증은 제한적이다. 별도 OpenAI 호출 없음. 검증용 라우트는 APP_URL=http://localhost:3000일 때만 동작하며 운영 배포 전에 제거하거나 별도 제한을 검토한다. 이 단계에서는 실제 API 비용 저장 미연결.
+- 실제 응답 200/두 PASS를 확인하기 전 서버 접속 및 RLS 동작을 완료 처리하지 않는다. DB 접속 오류가 발생하면 응답의 안전한 코드만 공유하고 URI/비밀번호/검증값/인증서 경로는 공유하지 않는다. 기존 로그인/채팅 UI 및 `/tools`는 변경하지 않는다.
