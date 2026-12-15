@@ -2,6 +2,7 @@
 
 import { validClientName, validNewClientId, type RegistryAction } from "@/app/_lib/client-registry-validation";
 import AdminClientBudgetSheet from "@/app/_components/admin-client-budget-sheet";
+import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
 import AdminContent from "@/app/_components/admin-content";
 import { Button } from "@/app/_shadcn/components/ui/button";
 import { Input } from "@/app/_shadcn/components/ui/input";
@@ -35,6 +36,7 @@ export default function AdminClientRegistry() {
   const [selected, setSelected] = useState<Client | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -42,10 +44,10 @@ export default function AdminClientRegistry() {
   const [name, setName] = useState("");
   const [script, setScript] = useState<{ id: string; sql: string } | null>(null);
   const reload = useCallback(async () => {
-    setBusy(true); setError("");
+    setBusy(true); setListLoading(true); setError("");
     try { const result = await request({ action: "list" }); setClients(result.clients); setLoaded(true); }
     catch (e) { setError(e instanceof Error ? e.message : "조회 실패"); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setListLoading(false); }
   }, []);
   useEffect(() => {
     let active = true;
@@ -53,7 +55,7 @@ export default function AdminClientRegistry() {
       if (active) { setClients(result.clients); setLoaded(true); }
     }).catch(e => {
       if (active) setError(e instanceof Error ? e.message : "조회 실패");
-    }).finally(() => { if (active) setBusy(false); });
+    }).finally(() => { if (active) { setBusy(false); setListLoading(false); } });
     return () => { active = false; };
   }, []);
   async function create(e: FormEvent<HTMLFormElement>) {
@@ -101,22 +103,27 @@ export default function AdminClientRegistry() {
         <Card>
           <CardHeader><CardTitle>고객사 목록</CardTitle></CardHeader>
           <CardContent>
-            {!loaded ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-                {busy && <Spinner aria-hidden="true" />}
-                {busy ? "불러오는 중..." : "목록을 불러오지 못했습니다."}
-              </div>
-            ) : clients.length === 0 ? (
+            <span role="status" className="sr-only">{listLoading ? "고객사 목록을 불러오는 중입니다." : ""}</span>
+            {!loaded && !listLoading ? (
+              <p className="text-sm text-muted-foreground">목록을 불러오지 못했습니다.</p>
+            ) : !listLoading && clients.length === 0 ? (
               <p className="text-sm text-muted-foreground">등록된 고객사가 없습니다.</p>
             ) : (
-              <Table aria-label="고객사 목록">
+              <Table aria-label="고객사 목록" aria-busy={listLoading}>
                 <TableHeader>
                   <TableRow>
-                    {["고객사", "상태", "DB 설치", "관리"].map(x => <TableHead key={x} scope="col">{x}</TableHead>)}
+                    {["고객사", "상태", "DB 설치", "관리"].map((x, index) => <TableHead key={x} scope="col" className={["min-w-28", "min-w-24", "min-w-32", "min-w-20"][index]}>{x}</TableHead>)}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {clients.map(c => (
+                  {listLoading ? Array.from({ length: loaded ? Math.max(clients.length, 1) : 2 }, (_, index) => (
+                    <TableRow key={`loading-${index}`} aria-hidden="true">
+                      <TableCell><div className="grid"><AdminDataSkeleton className="h-5 w-20"/><AdminDataSkeleton className="h-4 w-24"/></div></TableCell>
+                      <TableCell><AdminDataSkeleton className="h-5 w-16 rounded-4xl"/></TableCell>
+                      <TableCell><div className="flex flex-col items-start gap-1">{Array.from({length: clients[index]?.installations.length ?? 2}, (_, i) => <div key={i} className="flex h-5 items-center gap-1.5"><AdminDataSkeleton className="h-4 w-12"/><AdminDataSkeleton className="h-5 w-10 rounded-4xl"/></div>)}</div></TableCell>
+                      <TableCell><div className="flex items-center gap-1">{clients[index]?.status === "draft" && validNewClientId(clients[index].id) && <AdminDataSkeleton className="h-9 w-20"/>}<AdminDataSkeleton className="h-9 w-12"/></div></TableCell>
+                    </TableRow>
+                  )) : clients.map(c => (
                     <TableRow key={c.id}>
                       <TableCell>
                         <div className="font-medium">{c.display_name}</div>

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/app/_shadcn/components/ui/sheet";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/_shadcn/components/ui/card";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFooter } from "@/app/_shadcn/components/ui/sheet";
+import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
+import { Separator } from "@/app/_shadcn/components/ui/separator";
 import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
 import { Button } from "@/app/_shadcn/components/ui/button";
 import { Input } from "@/app/_shadcn/components/ui/input";
@@ -31,12 +32,12 @@ async function connectionRequest(body:{action:"rate"}|{action:"verify";clientId:
   const r=await fetch("/api/admin/client-connection",{method:"POST",cache:"no-store",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json();if(!r.ok||j?.ok!==true)throw Error("연결 정보를 확인하지 못했습니다.");return j;
 }
-function Money({value,rate,empty="—"}:{value:string|null;rate:number|null;empty?:string}) {
+function Money({value,rate,rateLoading,empty="—"}:{value:string|null;rate:number|null;rateLoading:boolean;empty?:string}) {
   const krw=approximateKrw(value,rate);
-  return <>{value===null?empty:format(value)}{krw!==null&&<span className="ml-1 text-xs font-normal text-muted-foreground">(약 {krw})</span>}</>;
+  return <><span>{value===null?empty:format(value)}</span>{value!==null&&rateLoading&&!rate?<AdminDataSkeleton className="h-4 w-20 self-center"/>:krw!==null&&<span className="text-xs font-normal text-muted-foreground">(약 {krw})</span>}</>;
 }
 const statuses:Record<string,string>={draft:"등록 준비",provisioning:"설치 진행",active:"활성",suspended:"중지",failed:"오류",archived:"보관"};
-function BudgetPanel({id,dirty,onDirty,busy,onBusy}:{id:AdminClientId;dirty:boolean;onDirty:(v:boolean)=>void;busy:boolean;onBusy:(v:boolean)=>void}) {
+function BudgetPanel({id,dirty,onDirty,busy,onBusy,children,close,closeConfirmation}:{id:AdminClientId;dirty:boolean;onDirty:(v:boolean)=>void;busy:boolean;onBusy:(v:boolean)=>void;children:ReactNode;close:()=>void;closeConfirmation:ReactNode}) {
   const [data,setData]=useState<Result|null>(null);
   const [amount,setAmount]=useState("");
   const [error,setError]=useState("");
@@ -77,52 +78,69 @@ function BudgetPanel({id,dirty,onDirty,busy,onBusy}:{id:AdminClientId;dirty:bool
     }catch(e){setMustRefresh(true);setError(e instanceof Error?e.message:"저장 결과를 확인할 수 없습니다. 다시 조회해 주세요.");}
     finally{onBusy(false)}
   }
-  return <div className="space-y-4">
+  return <>
+    <div className="grid min-h-0 flex-1 auto-rows-min gap-6 overflow-y-auto overscroll-contain px-4">
+    {children}
+    <Separator/>
     {error&&<Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
     {notice&&<Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>}
-    <Card><CardHeader><CardTitle>서버 연결 설정</CardTitle><CardDescription>서버 환경변수 설정과 실제 연결 검사 결과를 구분합니다. 비밀값은 표시하지 않습니다. 설정 변경은 서버 환경변수에서 관리합니다.</CardDescription></CardHeader><CardContent className="space-y-3">
-      <div className="flex items-center justify-between gap-2"><span>Supabase 설정</span><Badge variant={data?.configuration.supabaseConfigured?"secondary":"outline"}>{data?data.configuration.supabaseConfigured?"설정 있음":"미설정":"확인 전"}</Badge></div>
-      <div className="flex items-center justify-between gap-2"><span>OpenAI 설정</span><Badge variant={data?.configuration.openaiConfigured?"secondary":"outline"}>{data?data.configuration.openaiConfigured?"설정 있음":"미설정":"확인 전"}</Badge></div>
-      <div className="flex items-center justify-between gap-2"><span>AI 모델</span><span className="break-all text-muted-foreground">{data?.configuration.model??"—"}</span></div>
-      <div className="flex items-center justify-between gap-2 border-t pt-3"><span className="font-medium">실제 연결 검사</span><Button type="button" variant="outline" disabled={checking||busy||loading||dirty} onClick={()=>void verify()}>{checking&&<Spinner/>}연결 검증</Button></div>
+    <span role="status" className="sr-only">{loading?"예산 및 연결 설정을 불러오는 중입니다.":checking?"연결을 검사하는 중입니다.":rateLoading?"기준환율을 불러오는 중입니다.":""}</span>
+    <section aria-busy={loading||checking} className="grid min-w-0 gap-3"><div className="grid gap-0.5"><h3 className="font-medium text-foreground">서버 연결 설정</h3><p className="text-sm text-muted-foreground">서버 환경변수 설정과 실제 연결 검사 결과를 구분합니다. 비밀값은 표시하지 않습니다. 설정 변경은 서버 환경변수에서 관리합니다.</p></div>
+      <div className="flex items-center justify-between gap-2"><span>Supabase 설정</span>{loading?<AdminDataSkeleton className="h-5 w-16 rounded-4xl"/>:<Badge variant={data?.configuration.supabaseConfigured?"secondary":"outline"}>{data?data.configuration.supabaseConfigured?"설정 있음":"미설정":"확인 불가"}</Badge>}</div>
+      <div className="flex items-center justify-between gap-2"><span>OpenAI 설정</span>{loading?<AdminDataSkeleton className="h-5 w-16 rounded-4xl"/>:<Badge variant={data?.configuration.openaiConfigured?"secondary":"outline"}>{data?data.configuration.openaiConfigured?"설정 있음":"미설정":"확인 불가"}</Badge>}</div>
+      <div className="flex items-center justify-between gap-2"><span>AI 모델</span>{loading?<AdminDataSkeleton className="h-5 w-28"/>:<span className="break-all text-muted-foreground">{data?.configuration.model??"—"}</span>}</div>
+      <Separator/>
+      <div className="flex items-center justify-between gap-2"><span className="font-medium">실제 연결 검사</span><Button type="button" variant="outline" disabled={checking||busy||loading||dirty} onClick={()=>void verify()}>{checking&&<Spinner/>}연결 검증</Button></div>
       {checkError&&<Alert variant="destructive"><AlertDescription>연결 검사 요청을 완료하지 못했습니다.</AlertDescription></Alert>}
-      {([["비용 DB 및 제한 권한",verification?.billing],["학습 DB 및 고객사 격리",verification?.knowledge],["예산 관리 전용 연결",verification?.budgetManager],["OpenAI 모델 조회 권한",verification?.model]] as const).map(([label,ok])=><div key={label} className="flex items-center justify-between gap-2"><span>{label}</span><Badge variant={ok===true?"default":ok===false?"destructive":"outline"}>{ok===true?"검증 완료":ok===false?"검증 실패":"확인 전"}</Badge></div>)}
-      {verification&&<p className="text-xs text-muted-foreground">검사 시각: {new Date(verification.checkedAt).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"})} (한국 시간)</p>}
+      {([["비용 DB 및 제한 권한",verification?.billing],["학습 DB 및 고객사 격리",verification?.knowledge],["예산 관리 전용 연결",verification?.budgetManager],["OpenAI 모델 조회 권한",verification?.model]] as const).map(([label,ok])=><div key={label} className="flex items-center justify-between gap-2"><span>{label}</span>{checking?<AdminDataSkeleton className="h-5 w-16 rounded-4xl"/>:<Badge variant={ok===true?"default":ok===false?"destructive":"outline"}>{ok===true?"검증 완료":ok===false?"검증 실패":"확인 전"}</Badge>}</div>)}
+      {checking?<AdminDataSkeleton className="h-4 w-52 max-w-full"/>:verification&&<p className="text-xs text-muted-foreground">검사 시각: {new Date(verification.checkedAt).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"})} (한국 시간)</p>}
       <p className="text-xs text-muted-foreground">모델 조회는 답변 생성이나 결제 가능 여부를 보장하지 않습니다. 검사 결과는 이 Sheet에만 표시되며 중앙 설치 상태와 활성화는 변경하지 않습니다.</p>
-    </CardContent></Card>
-    <Card><CardHeader><div className="flex items-center justify-between gap-2"><CardTitle>월간 AI 예산</CardTitle><Button variant="outline" type="button" disabled={busy||loading||(dirty&&!mustRefresh)} onClick={refresh}>새로고침</Button></div><CardDescription>{budget?`${budget.monthStart.slice(0,7)} · 한국 시간 · USD`:"한국 시간 기준 현재 월"}</CardDescription></CardHeader><CardContent className="space-y-4">
-      {loading?<div role="status" className="flex min-h-28 items-center justify-center gap-2 text-muted-foreground"><Spinner/>불러오는 중...</div>:budget?<>
-        <dl className="grid grid-cols-2 gap-3 break-all">
-          {([["월간 예산",budget.limitUsd],["확인된 예상 비용",budget.knownEstimatedUsd],["보류 예약액",budget.heldReservationUsd],["예약 반영 잔액",budget.remainingAfterReservationsUsd]] as const).map(([label,value])=><div key={label} className="space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums"><Money value={value} rate={rate?.rate??null} empty={label==="월간 예산"?"미설정":"—"}/></dd></div>)}
-          {[["전체 요청",budget.requestCount],["미확인 비용 건수",(BigInt(budget.pendingCount)+BigInt(budget.unavailableCount)).toString()]].map(([label,value])=><div key={label} className="space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums">{value}</dd></div>)}
+    </section>
+    <Separator/>
+    <section aria-busy={loading} className="grid min-w-0 gap-4"><div className="grid gap-0.5"><div className="flex items-center justify-between gap-2"><h3 className="font-medium text-foreground">월간 AI 예산</h3><Button variant="outline" size="sm" type="button" disabled={busy||loading||(dirty&&!mustRefresh)} onClick={refresh}>새로고침</Button></div>{loading?<AdminDataSkeleton className="h-5 w-40"/>:<p className="text-sm text-muted-foreground">{budget?`${budget.monthStart.slice(0,7)} · 한국 시간 · USD`:"한국 시간 기준 현재 월"}</p>}</div>
+      {(loading||budget)?<>
+        <dl className="grid grid-cols-2 gap-3 break-words">
+          {([["월간 예산",budget?.limitUsd],["확인된 예상 비용",budget?.knownEstimatedUsd],["보류 예약액",budget?.heldReservationUsd],["예약 반영 잔액",budget?.remainingAfterReservationsUsd]] as const).map(([label,value])=><div key={label} className="min-w-0 space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="flex min-h-10 flex-wrap content-start items-baseline gap-x-1 break-all font-medium tabular-nums">{loading?<><AdminDataSkeleton className="h-5 w-24 max-w-full"/><AdminDataSkeleton className="h-4 w-16 self-center"/></>:<Money value={value??null} rate={rate?.rate??null} rateLoading={rateLoading} empty={label==="월간 예산"?"미설정":"—"}/>}</dd></div>)}
+          {[["전체 요청",budget?.requestCount],["미확인 비용 건수",budget?(BigInt(budget.pendingCount)+BigInt(budget.unavailableCount)).toString():null]].map(([label,value])=><div key={label} className="min-w-0 space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="min-h-5 break-all font-medium tabular-nums">{loading?<AdminDataSkeleton className="h-5 w-12"/>:value}</dd></div>)}
         </dl>
-        <p className="text-xs text-muted-foreground">{rateLoading&&!rate?"기준환율 조회 중...":rate?`USD 1 = ${rate.rate.toLocaleString("ko-KR",{maximumFractionDigits:4})}원 · ${rate.date} 기준${rate.cachedAfterFailure?" (최근 조회 실패로 이전 값 사용)":""} · 참고용`:"환율 조회 불가 · USD 기준 표시"} {rate&&<a href="https://frankfurter.dev/" target="_blank" rel="noreferrer" className="underline underline-offset-2">Frankfurter</a>}</p>
-        {budget.hasUnresolvedCosts&&<Alert><AlertDescription>{budget.unreservedUnresolvedCount!=="0"?"예약되지 않은 미확인 비용이 있어 예산을 설정해도 AI 호출이 차단됩니다.":"미확인 비용과 보류 예약액이 있습니다. 표시된 비용은 공급자 확정 청구액이 아닙니다."}</AlertDescription></Alert>}
-        <form onSubmit={save} className="space-y-3 border-t pt-4">
+        {rateLoading&&!rate?<AdminDataSkeleton className="h-4 w-full max-w-80"/>:<p className="min-h-4 text-xs text-muted-foreground">{rate?`USD 1 = ${rate.rate.toLocaleString("ko-KR",{maximumFractionDigits:4})}원 · ${rate.date} 기준${rate.cachedAfterFailure?" (최근 조회 실패로 이전 값 사용)":""} · 참고용`:"환율 조회 불가 · USD 기준 표시"} {rate&&<a href="https://frankfurter.dev/" target="_blank" rel="noreferrer" className="underline underline-offset-2">Frankfurter</a>}</p>}
+        {budget?.hasUnresolvedCosts&&<Alert><AlertDescription>{budget.unreservedUnresolvedCount!=="0"?"예약되지 않은 미확인 비용이 있어 예산을 설정해도 AI 호출이 차단됩니다.":"미확인 비용과 보류 예약액이 있습니다. 표시된 비용은 공급자 확정 청구액이 아닙니다."}</AlertDescription></Alert>}
+        <Separator/>
+        <form id="client-budget-form" onSubmit={save} className="grid gap-3">
           <Label htmlFor="client-budget-amount">새 월간 예산 (USD)</Label>
-          <Input id="client-budget-amount" inputMode="decimal" autoComplete="off" placeholder="예: 10.00" maxLength={10} value={amount} disabled={busy} onChange={e=>{setAmount(e.target.value);onDirty(e.target.value!=="")}} aria-describedby="client-budget-help" aria-invalid={dirty&&parsed===null}/>
+          <Input id="client-budget-amount" inputMode="decimal" autoComplete="off" placeholder="예: 10.00" maxLength={10} value={amount} disabled={busy||loading||!budget} onChange={e=>{setAmount(e.target.value);onDirty(e.target.value!=="")}} aria-describedby="client-budget-help" aria-invalid={dirty&&parsed===null}/>
           {parsed!==null&&rate&&<p className="text-xs text-muted-foreground">환산 예상: 약 {approximateKrw(amount,rate.rate)}</p>}
           <p id="client-budget-help" className="text-xs text-muted-foreground">0~1,000,000 USD, 소수점 둘째 자리까지. 0 USD는 신규 요청을 차단합니다. 이번 달에만 적용되며, 이미 예약된 요청이나 기존 비용은 변경하지 않습니다.</p>
-          <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" type="button" disabled={busy||!dirty} onClick={()=>{setAmount("");onDirty(false);setError("")}}>입력 취소</Button><Button type="submit" disabled={busy||!dirty||parsed===null||mustRefresh}>{busy&&<Spinner/>}예산 저장</Button></div>
         </form>
       </>:<p className="text-muted-foreground">예산을 불러오지 못했습니다. 새로고침해 주세요.</p>}
-    </CardContent></Card>
-  </div>
+    </section>
+    </div>
+    <SheetFooter className="shrink-0">
+      {closeConfirmation}
+      <Button size="sm" type="submit" form="client-budget-form" disabled={!budget||busy||loading||!dirty||parsed===null||mustRefresh}>{busy&&dirty&&<Spinner/>}예산 저장</Button>
+      {dirty&&<Button variant="outline" size="sm" type="button" disabled={busy} onClick={()=>{setAmount("");onDirty(false);setError("")}}>입력 취소</Button>}
+      <Button variant="outline" size="sm" type="button" disabled={busy} onClick={close}>닫기</Button>
+    </SheetFooter>
+  </>
 }
 export default function AdminClientBudgetSheet({client,onClose}:{client:Client;onClose:()=>void}) {
   const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[confirmClose,setConfirmClose]=useState(false);
   const supported=isBudgetClient(client.id)&&["provisioning","active"].includes(client.status);
   function close(){if(busy)return;if(dirty){setConfirmClose(true);return;}onClose()}
-  return <Sheet open onOpenChange={open=>{if(!open)close()}}>
-    <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-xl gap-0" showCloseButton={!busy}>
-      <SheetHeader className="shrink-0 border-b pr-14"><SheetTitle className="text-lg break-all">{client.display_name}</SheetTitle><SheetDescription className="break-all">{client.id}</SheetDescription><Badge variant={client.status==="failed"?"destructive":client.status==="active"?"default":"secondary"}>{statuses[client.status]??client.status}</Badge></SheetHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">
-        {confirmClose&&dirty&&<Alert><AlertDescription>저장하지 않은 예산 입력값이 있습니다.<div className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>setConfirmClose(false)}>계속 편집</Button><Button type="button" variant="destructive" disabled={busy} onClick={onClose}>변경 취소 후 닫기</Button></div></AlertDescription></Alert>}
-        <Card><CardHeader><CardTitle>DB 설치 상태</CardTitle><CardDescription>중앙 등록 기록입니다. 아래 연결 검사에서 실제 DB 상태를 확인할 수 있습니다.</CardDescription></CardHeader><CardContent className="space-y-2">
+  const installation = <section className="grid min-w-0 gap-3"><div className="grid gap-0.5"><h3 className="font-medium text-foreground">DB 설치 상태</h3><p className="text-sm text-muted-foreground">중앙 등록 기록입니다. 아래 연결 검사에서 실제 DB 상태를 확인할 수 있습니다.</p></div>
           {client.installations.map(i=><div key={i.component} className="flex items-center justify-between gap-2"><span>{i.component==="billing"?"비용 및 예산 DB":"AI 학습 DB"} v{i.schema_version}</span><Badge variant={i.state==="failed"?"destructive":i.state==="prepared"?"secondary":i.state==="applied"||i.state==="verified"?"default":"outline"}>{({pending:"대기",prepared:"준비",applied:"적용",verified:"검증 완료",failed:"오류"} as Record<string,string>)[i.state]??i.state}</Badge></div>)}
-        </CardContent></Card>
-        {supported&&isBudgetClient(client.id)?<BudgetPanel id={client.id} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy}/>:<Alert><AlertDescription>현재 고객사는 연결 검증 및 활성화 준비 단계입니다. 예산 관리와 AI 연결은 아직 허용되지 않습니다.</AlertDescription></Alert>}
-      </div>
+        </section>;
+  const confirmation = confirmClose&&dirty&&<Alert><AlertDescription>저장하지 않은 예산 입력값이 있습니다.<div className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>setConfirmClose(false)}>계속 편집</Button><Button type="button" variant="destructive" disabled={busy} onClick={onClose}>변경 취소 후 닫기</Button></div></AlertDescription></Alert>;
+  return <Sheet open onOpenChange={open=>{if(!open)close()}}>
+    <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-xl" showCloseButton={!busy}>
+      <SheetHeader className="shrink-0 pr-12"><SheetTitle className="break-words">{client.display_name}</SheetTitle><SheetDescription className="break-all">{client.id}</SheetDescription><div className="mt-1"><Badge variant={client.status==="failed"?"destructive":client.status==="active"?"default":"secondary"}>{statuses[client.status]??client.status}</Badge></div></SheetHeader>
+      {supported&&isBudgetClient(client.id)?<BudgetPanel id={client.id} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy} close={close} closeConfirmation={confirmation}>{installation}</BudgetPanel>:<>
+        <div className="grid min-h-0 flex-1 auto-rows-min gap-6 overflow-y-auto overscroll-contain px-4">
+          {installation}
+          <Alert><AlertDescription>현재 고객사는 연결 검증 및 활성화 준비 단계입니다. 예산 관리와 AI 연결은 아직 허용되지 않습니다.</AlertDescription></Alert>
+        </div>
+        <SheetFooter className="shrink-0"><Button variant="outline" size="sm" type="button" disabled={busy} onClick={close}>닫기</Button></SheetFooter>
+      </>}
     </SheetContent>
   </Sheet>
 }
