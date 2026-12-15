@@ -24,7 +24,7 @@ function tokens(value: unknown): value is number {
 }
 
 // Use the actual provider model and tier, never the requested model as fallback.
-// This is a list-price estimate, not a bill, and is not used for budget enforcement.
+// This is a list-price estimate, not a bill. Reservation uses a separate conservative bound below.
 export function estimateOpenAIResponseCost(model: unknown, tier: unknown, rawUsage: unknown) {
   if (typeof model !== "string" || !Object.hasOwn(rates, model)) return unavailable("UNKNOWN_MODEL");
   if (tier !== "default") return unavailable("UNSUPPORTED_TIER");
@@ -63,4 +63,28 @@ export function estimateOpenAIResponseCost(model: unknown, tier: unknown, rawUsa
     tokens: { input, ordinaryInput: ordinary, cachedInput: cached, cacheWrite30m: write30, cacheWrite12h: write12, output, reasoning: reasoning ?? null, total },
     nanoUsdPerToken: { input: inputRate, cachedInput: cachedRate, cacheWrite30m: write30Rate, cacheWrite12h: write12Rate, output: outputRate },
   };
+}
+
+// The full documented input ceiling is intentionally used instead of an unverified
+// byte-to-token approximation or a second provider call. For the two models
+// without a separately documented input maximum, use the entire context window.
+// 2026-12-15: double BOTH the largest cache/input rate and output rate, including
+// long-context pricing; model pages sometimes specify a smaller output uplift.
+// This is a conservative list-price reservation for this text-only endpoint,
+// not a guarantee of the provider invoice or future rates. No tools are enabled.
+const inputCeilings = {
+  "gpt-6.2-astra": 922_000,
+  "gpt-6.2-sol": 922_000,
+  "gpt-6.1-terra": 1_050_000,
+  "gpt-6-luna": 1_050_000,
+} as const;
+export const ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS = 1024;
+
+export function estimateAdminRequestReservation(model: string): number | null {
+  if (!Object.hasOwn(rates, model)) return null;
+  const key = model as keyof typeof rates;
+  const [input, cached, write30, write12, output] = rates[key];
+  const amount = inputCeilings[key] * 2 * Math.max(input, cached, write30, write12)
+    + ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS * 2 * output;
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
 }

@@ -32,7 +32,7 @@ begin
 end;
 $$;
 commit;
--- STEP 03E-3B-1: application enforcement is not connected yet. Lowering a limit
+-- STEP 03E-3B-2A: application enforcement uses this month's limit. Lowering a limit
 -- does not cancel in-flight calls or erase costs. Use this locked setter only.
 select client_id, month_start, limit_nano_usd::numeric / 1000000000 as limit_usd, updated_at
 from ai_billing.monthly_budgets

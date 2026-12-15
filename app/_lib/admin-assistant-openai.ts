@@ -1,12 +1,11 @@
 import "server-only";
 
-import { startAdminBillingRequest, type BillingOutcome, type BillingRequest } from "@/app/_lib/admin-billing-ledger";
-import { estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
+import { startAdminBillingRequest, type BillingOutcome, type BillingRequest, type BillingStartResult } from "@/app/_lib/admin-billing-ledger";
+import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
 
 export const ADMIN_ASSISTANT_MAX_MESSAGE_LENGTH = 4000;
-const MAX_OUTPUT_TOKENS = 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 const instructions = [
@@ -37,7 +36,12 @@ function parseUsage(value: unknown): Usage | null {
   return { inputTokens: input_tokens, outputTokens: output_tokens, totalTokens: total_tokens };
 }
 
-const BILLING_START_FAILURE = { ok: false, status: 503, code: "BILLING_START_FAILED" } as const;
+function billingStartFailure(result: Extract<BillingStartResult, { ok: false }>): Failure {
+  const code = result.code;
+  const status = code === "BUDGET_UNCONFIGURED" || code === "BUDGET_EXCEEDED" ? 402
+    : code === "BUDGET_UNRESOLVED" ? 409 : 503;
+  return { ok: false, status, code };
+}
 const BILLING_FINISH_FAILURE = { ok: false, status: 503, code: "BILLING_FINISH_FAILED" } as const;
 
 function providerOutcome(provider: Record<string, unknown> | null): BillingOutcome {
@@ -71,8 +75,9 @@ export async function generateAdminAssistantReply(
   const config = getClientOpenAIConfig(preferences.clientId);
   if (!config) return { ok: false, status: 503, code: "CLIENT_NOT_CONFIGURED" };
   if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
-  const billing = await startAdminBillingRequest(preferences.clientId, actorUserId, "json", config.model);
-  if (!billing) return BILLING_START_FAILURE;
+  const start = await startAdminBillingRequest(preferences.clientId, actorUserId, "json", config.model);
+  if (!start.ok) return billingStartFailure(start);
+  const billing = start.billing;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let provider: Record<string, unknown> | null = null;
   let outcome: BillingOutcome | null = null;
@@ -88,7 +93,7 @@ export async function generateAdminAssistantReply(
         model: config.model,
         instructions,
         input: message,
-        max_output_tokens: MAX_OUTPUT_TOKENS,
+        max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
         store: false,
       }),
@@ -174,8 +179,9 @@ export async function streamAdminAssistantReply(
   const config = getClientOpenAIConfig(preferences.clientId);
   if (!config) return { ok: false, status: 503, code: "CLIENT_NOT_CONFIGURED" };
   if (signal.aborted) return { ok: false, status: 408, code: "REQUEST_ABORTED" };
-  const billing = await startAdminBillingRequest(preferences.clientId, actorUserId, "stream", config.model);
-  if (!billing) return BILLING_START_FAILURE;
+  const start = await startAdminBillingRequest(preferences.clientId, actorUserId, "stream", config.model);
+  if (!start.ok) return billingStartFailure(start);
+  const billing = start.billing;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let provider: Record<string, unknown> | null = null;
   let outcome: BillingOutcome | null = null;
@@ -194,7 +200,7 @@ export async function streamAdminAssistantReply(
         model: config.model,
         instructions,
         input: messages.map(({ role, text }) => ({ role, content: text })),
-        max_output_tokens: MAX_OUTPUT_TOKENS,
+        max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
         store: false,
         stream: true,

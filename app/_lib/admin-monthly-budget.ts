@@ -9,6 +9,8 @@ type BudgetRow = {
   month_start: string;
   limit_nano_usd: string | null;
   known_nano_usd: string;
+  held_nano_usd: string;
+  unreserved_count: string;
   request_count: string;
   estimated_count: string;
   pending_count: string;
@@ -34,13 +36,18 @@ export function summarizeMonthlyBudget(clientId: AdminClientId, row: BudgetRow) 
   }
   const limit = row.limit_nano_usd === null ? null : integer(row.limit_nano_usd);
   const known = integer(row.known_nano_usd);
+  const held = integer(row.held_nano_usd);
+  const unreserved = integer(row.unreserved_count);
   const total = integer(row.request_count);
   const estimated = integer(row.estimated_count);
   const pending = integer(row.pending_count);
   const unavailable = integer(row.unavailable_count);
   if (total !== estimated + pending + unavailable) throw new Error("BUDGET_ROW_INVALID");
   const unresolved = pending + unavailable;
+  if (unreserved > unresolved || (unresolved === unreserved && held !== BigInt(0)) ||
+      (unresolved > unreserved && held === BigInt(0))) throw new Error("BUDGET_ROW_INVALID");
   const afterKnown = limit === null ? null : limit - known;
+  const afterHolds = afterKnown === null ? null : afterKnown - held;
   return {
     clientId, monthStart: row.month_start, timeZone: "Asia/Seoul", currency: "USD",
     budgetStatus: limit === null ? "unconfigured" : "configured",
@@ -53,7 +60,10 @@ export function summarizeMonthlyBudget(clientId: AdminClientId, row: BudgetRow) 
     // This is not a spendable balance or a provider invoice. Negative values are preserved.
     remainingAfterKnownCostsUsd: afterKnown === null ? null : usd(afterKnown),
     remainingEstimatedUsd: afterKnown === null || unresolved > BigInt(0) ? null : usd(afterKnown),
-    enforcementEnabled: false,
+    heldReservationNanoUsd: held.toString(), heldReservationUsd: usd(held),
+    unreservedUnresolvedCount: unreserved.toString(),
+    remainingAfterReservationsUsd: afterHolds === null || unreserved > BigInt(0) ? null : usd(afterHolds),
+    enforcementEnabled: true,
   };
 }
 
@@ -87,6 +97,8 @@ export async function readAdminMonthlyBudget(clientId: AdminClientId) {
               select date_trunc('month', statement_timestamp() at time zone 'Asia/Seoul')::date as month_start
             ), usage_totals as (
               select coalesce(sum(r.estimated_nano_usd) filter (where r.cost_status = 'estimated'), 0)::text as known_nano_usd,
+                coalesce(sum(r.reserved_nano_usd) filter (where r.cost_status <> 'estimated'), 0)::text as held_nano_usd,
+                (count(*) filter (where r.cost_status <> 'estimated' and r.reserved_nano_usd is null))::text as unreserved_count,
                 count(*)::text as request_count,
                 (count(*) filter (where r.cost_status = 'estimated'))::text as estimated_count,
                 (count(*) filter (where r.cost_status = 'pending'))::text as pending_count,

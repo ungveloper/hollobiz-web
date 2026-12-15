@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
-import { estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
+import { estimateAdminRequestReservation, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
 
 type BillingSql = Awaited<ReturnType<ReturnType<typeof createClientBillingConnection>["reserve"]>>;
@@ -21,7 +21,7 @@ async function writeBilling<T>(clientId: AdminClientId, work: (sql: BillingSql) 
   try {
     const sql = await db.reserve();
     try {
-      await sql`begin`;
+      await sql`begin isolation level read committed`;
       try {
         await sql`set local statement_timeout = '10s'`;
         await sql`set local lock_timeout = '3s'`;
@@ -29,6 +29,7 @@ async function writeBilling<T>(clientId: AdminClientId, work: (sql: BillingSql) 
         const [identity] = await sql<{ allowed: boolean }[]>`
           select current_user::text = ${expected} and session_user::text = ${expected}
             and row_security_active('ai_billing.requests')
+            and row_security_active('ai_billing.monthly_budgets')
             and exists (select 1 from pg_roles where rolname = current_user and rolcanlogin
               and not (rolsuper or rolcreatedb or rolcreaterole or rolinherit or rolreplication or rolbypassrls))
             and not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member where r.rolname = current_user)
@@ -80,9 +81,10 @@ export function billingFields(outcome: BillingOutcome) {
   };
 }
 
-// The verification endpoint exercises these exact parameterized statements in a
-// transaction which is always rolled back. Keep the JSON document a text wire
-// parameter: inferring jsonb here could cause the driver to JSON-encode a string.
+// Direct insert is retained ONLY for the authenticated local rollback-only DB
+// verification. Production request starts must use reserveBillingRow instead.
+// The role is trusted server-side; the SECURITY INVOKER reservation is not a
+// database-wide enforcement boundary against someone holding its DB credentials.
 export async function insertBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
   actorUserId: string, mode: "json" | "stream", model: string) {
   const rows = await sql<{ request_id: string }[]>`
@@ -91,6 +93,28 @@ export async function insertBillingRow(sql: BillingSql, requestId: string, clien
   if (rows.length !== 1 || rows[0].request_id !== requestId) throw new Error("BILLING_START_FAILED");
 }
 
+export type BudgetDenial = "BUDGET_UNCONFIGURED" | "BUDGET_EXCEEDED" | "BUDGET_UNRESOLVED";
+export type ReservationDecision = "RESERVED" | BudgetDenial;
+
+export async function reserveBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
+  actorUserId: string, mode: "json" | "stream", model: string, amount: number): Promise<ReservationDecision> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("BILLING_RESERVATION_INVALID");
+  const rows = await sql<{ decision: string }[]>`
+    select ai_billing.reserve_request(${requestId}::uuid, ${clientId}::text, ${actorUserId}::uuid,
+      ${mode}::text, ${model}::text, ${String(amount)}::text::bigint) as decision`;
+  const decision = rows[0]?.decision;
+  if (rows.length !== 1 || (decision !== "RESERVED" && decision !== "BUDGET_UNCONFIGURED" &&
+      decision !== "BUDGET_EXCEEDED" && decision !== "BUDGET_UNRESOLVED")) {
+    throw new Error("BILLING_RESERVATION_INVALID");
+  }
+  return decision;
+}
+
+export async function lockBillingBudget(sql: BillingSql, clientId: AdminClientId) {
+  await sql`select pg_advisory_xact_lock(hashtextextended('ai_billing:budget:v1:' || ${clientId}::text, 0))`;
+}
+
+// Keep the JSON document a text wire parameter to avoid double serialization.
 export async function finalizeBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
   outcome: BillingOutcome) {
   const f = billingFields(outcome);
@@ -120,35 +144,40 @@ export type BillingRequest = {
   finish: (outcome: BillingOutcome) => Promise<boolean>;
 };
 
+export type BillingStartResult = { ok: true; billing: BillingRequest } |
+  { ok: false; code: BudgetDenial | "BILLING_START_FAILED" | "BUDGET_MODEL_UNSUPPORTED" };
+
 export async function startAdminBillingRequest(clientId: AdminClientId, actorUserId: string,
-  mode: "json" | "stream", model: string): Promise<BillingRequest | null> {
+  mode: "json" | "stream", model: string): Promise<BillingStartResult> {
+  const amount = estimateAdminRequestReservation(model);
+  if (amount === null) return { ok: false, code: "BUDGET_MODEL_UNSUPPORTED" };
   const requestId = randomUUID();
   try {
-    await writeBilling(clientId, async sql => {
-      await insertBillingRow(sql, requestId, clientId, actorUserId, mode, model);
-    });
+    const decision = await writeBilling(clientId, sql => reserveBillingRow(sql, requestId, clientId, actorUserId, mode, model, amount));
+    if (decision !== "RESERVED") return { ok: false, code: decision };
   } catch (error) {
-    // A commit acknowledgment may be lost; never invoke the provider on uncertainty.
+    // A lost commit acknowledgment must never trigger a provider request.
     console.error("BILLING_START_FAILED", requestId, billingSqlState(error));
-    return null;
+    return { ok: false, code: "BILLING_START_FAILED" };
   }
   let finalizing: Promise<boolean> | undefined;
-  return { requestId, finish(outcome) {
-    // First terminal decision wins, including concurrent abort/stream cleanup.
+  return { ok: true, billing: { requestId, finish(outcome) {
     if (finalizing) return finalizing;
     finalizing = (async () => {
       try {
         await writeBilling(clientId, async sql => {
+          // Serialize settlement with the same per-client lock as reservation
+          // and budget updates. No lock is held while the provider is running.
+          await lockBillingBudget(sql, clientId);
           await finalizeBillingRow(sql, requestId, clientId, outcome);
         });
         return true;
       } catch (error) {
-        // Keep uncertainty visible. Do not retry OpenAI, fake a zero cost, or
-        // expose SQL/driver errors. Reconcile started rows in a later step.
+        // Keep the reservation held on uncertain settlement. No provider retry.
         console.error("BILLING_FINISH_FAILED", requestId, billingSqlState(error));
         return false;
       }
     })();
     return finalizing;
-  } };
+  } } };
 }
