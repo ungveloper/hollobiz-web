@@ -1,5 +1,6 @@
 -- Run as SQL Editor administrator on EACH project, before enabling LOGIN.
 -- Read-only audit: review unexpected grants; do not automatically revoke PUBLIC grants.
+-- CASE guards relation-specific ACL functions against planner predicate reordering.
 select r.rolname as role_name,
        r.rolcanlogin as can_login,
        r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls as elevated_flags,
@@ -16,11 +17,16 @@ select r.rolname as role_name,
            where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
              and c.relkind in ('r','p','v','m','f') and c.oid <> 'ai_billing.requests'::regclass
              and has_schema_privilege(r.oid, n.oid, 'USAGE')
-             and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))), '[]'::jsonb) as other_relation_grants,
+             and case when c.relkind in ('r','p','v','m','f') then
+                 (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+                 else false end), '[]'::jsonb) as other_relation_grants,
        coalesce((select jsonb_agg(format('%I.%I', n.nspname, c.relname) order by n.nspname, c.relname)
            from pg_class c join pg_namespace n on n.oid = c.relnamespace
            where n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and c.relkind = 'S'
-             and has_schema_privilege(r.oid, n.oid, 'USAGE') and has_sequence_privilege(r.oid, c.oid, 'USAGE, SELECT, UPDATE')), '[]'::jsonb) as sequence_grants,
+             and has_schema_privilege(r.oid, n.oid, 'USAGE')
+             and case when c.relkind = 'S' then
+                 has_sequence_privilege(r.oid, c.oid, 'USAGE, SELECT, UPDATE')
+                 else false end), '[]'::jsonb) as sequence_grants,
        coalesce((select jsonb_agg(format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) order by n.nspname, p.proname)
            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where p.prosecdef and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
