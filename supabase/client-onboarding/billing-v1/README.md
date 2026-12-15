@@ -21,3 +21,11 @@
 
 ## 현재 진행 결정
 외부 psql 연결 테스트는 보류한다. 홈페이지 로그인 기반의 서버 DB 연결 단계에서 통합 검증한다. 기존 전용 역할은 NOLOGIN 상태를 유지한다.
+
+## STEP 03E-2C-2A — 서버 연결 정보 준비 (2026-12-15, 최신 절차)
+두 프로젝트의 수정된 preflight 검사 PASS 및 Git 반영 완료. 외부 psql 설치/접속 테스트는 하지 않는다. 기존 위 psql 절차 대신 `04-prepare-server-connection.mjs`를 현재 두 고객사에 사용한다. 향후 동적 고객사 등록 단계에서는 이 절차를 일반화한다.
+- 각 Supabase Dashboard에서 Connect → Session pooler의 실제 호스트를 확인하고 해당 프로젝트의 SSL root CA(PEM)를 다운로드해 저장소 외부에 보관한다. 프로젝트 ref는 기존 `SUPABASE_URL_<CLIENT>`에서 읽으며 Dashboard와 반드시 일치시킨다.
+- 프로젝트 루트에서 `node supabase/client-onboarding/billing-v1/04-prepare-server-connection.mjs hollobiz POOLER_HOST "$HOME/.config/hollobiz/certs/hollobiz.cer"` 실행. 청맥병원은 `cheongmaek` 및 해당 호스트/인증서를 사용한다. 각 실행은 무작위 64자리 hex 비밀번호를 로컬에서 생성하고 `.env.local`에 해당 DB URI만 추가(기존 동일 URI이면 재사용), 개인 백업을 저장소 외부에 생성한다. 평문 비밀번호를 화면에 출력하지 않는다. 기존 다른 URI는 덮어쓰지 않는다.
+- 클립보드의 SQL을 반드시 해당 프로젝트 SQL Editor에 붙여넣고 전체 실행한다. NOLOGIN/제한 역할/정책 3개를 확인한 후 SCRAM verifier로 암호를 설정하며 LOGIN을 허용한다. verifier도 민감정보이므로 쿼리를 저장/공유하지 말고 실행 후 지우고 클립보드를 비운다. 이미 LOGIN이면 재실행하지 않는다. 실패 시 무조건 재설정하지 말고 오류만 확인한다.
+- `can_login=true`, `bypass_rls=false` 확인 후 다음 고객사 진행. 두 프로젝트 모두 완료 후 홈페이지 기반 서버 연결 검증 단계로 이동. 별도 DB 로그인은 최종 사용자에게 요구하지 않는다. 실제 TLS 연결/RLS 실행 검증, Next.js 드라이버 및 자동 비용 저장은 다음 단계에 구현한다. 앱에는 관리자 postgres URI를 저장하지 않으며 certificate/환경변수/검증값을 커밋하지 않는다.
+- 패치 롤백은 코드 파일만 원복하며 실행 이후의 환경변수/DB LOGIN 변경을 자동 복원하지 않는다. 권한 활성화 후 중지 필요 시 해당 프로젝트 SQL Editor에서 `ALTER ROLE <client>_billing_writer NOLOGIN;` 실행(새 연결 차단, 이미 연결된 세션은 별도 종료 필요). 비밀번호 폐기/재설정은 별도 검증 후 진행한다.
