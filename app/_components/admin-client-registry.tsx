@@ -1,6 +1,7 @@
 "use client";
 
 import { validClientName, validNewClientId, type RegistryAction } from "@/app/_lib/client-registry-validation";
+import AdminClientBudgetSheet from "@/app/_components/admin-client-budget-sheet";
 import AdminContent from "@/app/_components/admin-content";
 import { Button } from "@/app/_shadcn/components/ui/button";
 import { Input } from "@/app/_shadcn/components/ui/input";
@@ -31,6 +32,7 @@ async function request(input: RegistryAction) {
   return result;
 }
 export default function AdminClientRegistry() {
+  const [selected, setSelected] = useState<Client | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -138,7 +140,8 @@ export default function AdminClientRegistry() {
                       <TableCell>
                         {c.status === "draft" && validNewClientId(c.id) ? (
                           <Button type="button" variant="outline" disabled={busy} onClick={() => void issue(c.id)}>설치 SQL</Button>
-                        ) : <span className="text-xs text-muted-foreground">연결 관리 준비 중</span>}
+                        ) : null}
+                        <Button type="button" variant="outline" disabled={busy} onClick={() => setSelected(c)}>관리</Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -179,8 +182,9 @@ export default function AdminClientRegistry() {
             </CardContent>
           </Card>
         )}
-        <p className="text-xs text-muted-foreground">DB 설치 상태는 중앙 등록 기록입니다. 실제 연결 검증 및 활성화는 다음 구현에서 제공됩니다.</p>
+        <p className="text-xs text-muted-foreground">DB 설치 상태는 중앙 등록 기록입니다. 실제 연결 검증 및 활성화는 다음 구현에서 제공됩니다. 기존 고객사 예산은 관리 버튼에서 설정할 수 있습니다.</p>
       </div>
+      {selected && <AdminClientBudgetSheet key={selected.id} client={selected} onClose={() => setSelected(null)} />}
     </AdminContent>
   );
 }

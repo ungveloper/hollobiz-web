@@ -1,0 +1,93 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/app/_shadcn/components/ui/sheet";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/_shadcn/components/ui/card";
+import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
+import { Button } from "@/app/_shadcn/components/ui/button";
+import { Input } from "@/app/_shadcn/components/ui/input";
+import { Label } from "@/app/_shadcn/components/ui/label";
+import { Badge } from "@/app/_shadcn/components/ui/badge";
+import { Spinner } from "@/app/_shadcn/components/ui/spinner";
+import { isBudgetClient, parseBudgetUsd, type BudgetAction } from "@/app/_lib/client-budget-input";
+import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
+
+type Client = { id:string; display_name:string; status:string; installations:{component:string;state:string;schema_version:number}[] };
+type Budget = { monthStart:string; limitNanoUsd:string|null; limitUsd:string|null; knownEstimatedUsd:string; requestCount:string; pendingCount:string; unavailableCount:string; heldReservationUsd:string; unreservedUnresolvedCount:string; remainingAfterReservationsUsd:string|null; hasUnresolvedCosts:boolean };
+type Result = { budget:Budget|null; configuration:{model:string|null;openaiConfigured:boolean;supabaseConfigured:boolean} };
+const messages:Record<string,string> = {UNAUTHORIZED:"최고 관리자 권한이 필요합니다.",STALE_BUDGET:"예산이 다른 곳에서 변경되었습니다. 다시 조회해 주세요.",MONTH_CHANGED:"월이 변경되었습니다. 다시 조회해 주세요.",CLIENT_NOT_READY:"고객사 연결이 준비되지 않았습니다."};
+async function request(input:BudgetAction):Promise<Result> {
+  let response: Response, result;
+  try { response=await fetch("/api/admin/client-budget",{method:"POST",cache:"no-store",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+  result=await response.json(); } catch { throw Error("예산 요청 결과를 확인할 수 없습니다. 다시 조회해 주세요."); }
+  if (!response.ok || result?.ok!==true) throw Error(typeof result?.code==="string"&&Object.hasOwn(messages,result.code)?messages[result.code]:"예산 데이터를 처리하지 못했습니다. 다시 조회해 주세요.");
+  return result;
+}
+const format = (value:string|null) => value===null ? "—" : `$${value}`;
+const statuses:Record<string,string>={draft:"등록 준비",provisioning:"설치 진행",active:"활성",suspended:"중지",failed:"오류",archived:"보관"};
+function BudgetPanel({id,dirty,onDirty,busy,onBusy}:{id:AdminClientId;dirty:boolean;onDirty:(v:boolean)=>void;busy:boolean;onBusy:(v:boolean)=>void}) {
+  const [data,setData]=useState<Result|null>(null);
+  const [amount,setAmount]=useState("");
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [mustRefresh,setMustRefresh]=useState(false);
+  const [reload,setReload]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    void request({action:"read",clientId:id}).then(r=>{if(active){setData(r);setError("");}}).catch(e=>{if(active)setError(e instanceof Error?e.message:"조회 실패");}).finally(()=>{if(active)setLoading(false)});
+    return()=>{active=false};
+  },[id,reload]);
+  function refresh(){setData(null);setLoading(true);setMustRefresh(false);setError("");setNotice("");setAmount("");onDirty(false);setReload(n=>n+1)}
+  const budget=data?.budget;
+  const parsed=parseBudgetUsd(amount);
+  async function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!budget||parsed===null||busy||loading||!dirty||mustRefresh)return;
+    onBusy(true);setError("");setNotice("");
+    try{
+      const r=await request({action:"save",clientId:id,monthStart:budget.monthStart,expectedNano:budget.limitNanoUsd,limitNano:parsed});
+      setData(r);setAmount("");onDirty(false);setNotice(r.budget?"월간 예산을 저장했습니다.":"저장은 완료됐지만 재조회가 필요합니다.");
+    }catch(e){setMustRefresh(true);setError(e instanceof Error?e.message:"저장 결과를 확인할 수 없습니다. 다시 조회해 주세요.");}
+    finally{onBusy(false)}
+  }
+  return <div className="space-y-4">
+    {error&&<Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+    {notice&&<Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>}
+    <Card><CardHeader><CardTitle>서버 연결 설정</CardTitle><CardDescription>설정 존재 여부만 표시합니다. 실제 연결·설치 검증은 다음 단계에서 제공됩니다.</CardDescription></CardHeader><CardContent className="space-y-3">
+      <div className="flex items-center justify-between gap-2"><span>Supabase 설정</span><Badge variant={data?.configuration.supabaseConfigured?"secondary":"outline"}>{data?data.configuration.supabaseConfigured?"설정 있음":"미설정":"확인 전"}</Badge></div>
+      <div className="flex items-center justify-between gap-2"><span>OpenAI 설정</span><Badge variant={data?.configuration.openaiConfigured?"secondary":"outline"}>{data?data.configuration.openaiConfigured?"설정 있음":"미설정":"확인 전"}</Badge></div>
+      <div className="flex items-center justify-between gap-2"><span>AI 모델</span><span className="break-all text-muted-foreground">{data?.configuration.model??"—"}</span></div>
+    </CardContent></Card>
+    <Card><CardHeader><div className="flex items-center justify-between gap-2"><CardTitle>월간 AI 예산</CardTitle><Button variant="outline" type="button" disabled={busy||loading||(dirty&&!mustRefresh)} onClick={refresh}>새로고침</Button></div><CardDescription>{budget?`${budget.monthStart.slice(0,7)} · 한국 시간 · USD`:"한국 시간 기준 현재 월"}</CardDescription></CardHeader><CardContent className="space-y-4">
+      {loading?<div role="status" className="flex min-h-28 items-center justify-center gap-2 text-muted-foreground"><Spinner/>불러오는 중...</div>:budget?<>
+        <dl className="grid grid-cols-2 gap-3 break-all">
+          {[["월간 예산",budget.limitUsd===null?"미설정":format(budget.limitUsd)],["확인된 예상 비용",format(budget.knownEstimatedUsd)],["보류 예약액",format(budget.heldReservationUsd)],["예약 반영 잔액",format(budget.remainingAfterReservationsUsd)],["전체 요청",budget.requestCount],["미확인 비용 건수",(BigInt(budget.pendingCount)+BigInt(budget.unavailableCount)).toString()]].map(([label,value])=><div key={label} className="space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums">{value}</dd></div>)}
+        </dl>
+        {budget.hasUnresolvedCosts&&<Alert><AlertDescription>{budget.unreservedUnresolvedCount!=="0"?"예약되지 않은 미확인 비용이 있어 예산을 설정해도 AI 호출이 차단됩니다.":"미확인 비용과 보류 예약액이 있습니다. 표시된 비용은 공급자 확정 청구액이 아닙니다."}</AlertDescription></Alert>}
+        <form onSubmit={save} className="space-y-3 border-t pt-4">
+          <Label htmlFor="client-budget-amount">새 월간 예산 (USD)</Label>
+          <Input id="client-budget-amount" inputMode="decimal" autoComplete="off" placeholder="예: 10.00" maxLength={10} value={amount} disabled={busy} onChange={e=>{setAmount(e.target.value);onDirty(e.target.value!=="")}} aria-describedby="client-budget-help" aria-invalid={dirty&&parsed===null}/>
+          <p id="client-budget-help" className="text-xs text-muted-foreground">0~1,000,000 USD, 소수점 둘째 자리까지. 0 USD는 신규 요청을 차단합니다. 이번 달에만 적용되며, 이미 예약된 요청이나 기존 비용은 변경하지 않습니다.</p>
+          <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" type="button" disabled={busy||!dirty} onClick={()=>{setAmount("");onDirty(false);setError("")}}>입력 취소</Button><Button type="submit" disabled={busy||!dirty||parsed===null||mustRefresh}>{busy&&<Spinner/>}예산 저장</Button></div>
+        </form>
+      </>:<p className="text-muted-foreground">예산을 불러오지 못했습니다. 새로고침해 주세요.</p>}
+    </CardContent></Card>
+  </div>
+}
+export default function AdminClientBudgetSheet({client,onClose}:{client:Client;onClose:()=>void}) {
+  const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[confirmClose,setConfirmClose]=useState(false);
+  const supported=isBudgetClient(client.id)&&["provisioning","active"].includes(client.status);
+  function close(){if(busy)return;if(dirty){setConfirmClose(true);return;}onClose()}
+  return <Sheet open onOpenChange={open=>{if(!open)close()}}>
+    <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-xl gap-0" showCloseButton={!busy}>
+      <SheetHeader className="shrink-0 border-b pr-14"><SheetTitle className="text-lg break-all">{client.display_name}</SheetTitle><SheetDescription className="break-all">{client.id}</SheetDescription><Badge variant={client.status==="failed"?"destructive":client.status==="active"?"default":"secondary"}>{statuses[client.status]??client.status}</Badge></SheetHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">
+        {confirmClose&&dirty&&<Alert><AlertDescription>저장하지 않은 예산 입력값이 있습니다.<div className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>setConfirmClose(false)}>계속 편집</Button><Button type="button" variant="destructive" disabled={busy} onClick={onClose}>변경 취소 후 닫기</Button></div></AlertDescription></Alert>}
+        <Card><CardHeader><CardTitle>DB 설치 상태</CardTitle><CardDescription>중앙 등록 기록이며 실제 연결 검증 결과가 아닙니다.</CardDescription></CardHeader><CardContent className="space-y-2">
+          {client.installations.map(i=><div key={i.component} className="flex items-center justify-between gap-2"><span>{i.component==="billing"?"비용 및 예산 DB":"AI 학습 DB"} v{i.schema_version}</span><Badge variant={i.state==="failed"?"destructive":i.state==="prepared"?"secondary":i.state==="applied"||i.state==="verified"?"default":"outline"}>{({pending:"대기",prepared:"준비",applied:"적용",verified:"검증 완료",failed:"오류"} as Record<string,string>)[i.state]??i.state}</Badge></div>)}
+        </CardContent></Card>
+        {supported&&isBudgetClient(client.id)?<BudgetPanel id={client.id} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy}/>:<Alert><AlertDescription>현재 고객사는 연결 검증 및 활성화 준비 단계입니다. 예산 관리와 AI 연결은 아직 허용되지 않습니다.</AlertDescription></Alert>}
+      </div>
+    </SheetContent>
+  </Sheet>
+}
