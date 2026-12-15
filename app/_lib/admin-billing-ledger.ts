@@ -33,6 +33,10 @@ async function writeBilling<T>(clientId: AdminClientId, work: (sql: BillingSql) 
             and exists (select 1 from pg_roles where rolname = current_user and rolcanlogin
               and not (rolsuper or rolcreatedb or rolcreaterole or rolinherit or rolreplication or rolbypassrls))
             and not exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member where r.rolname = current_user)
+            and not has_table_privilege(current_user, 'ai_billing.requests', 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+            and not has_any_column_privilege(current_user, 'ai_billing.requests', 'INSERT, UPDATE, REFERENCES')
+            and has_function_privilege(current_user, 'ai_billing.reserve_request(uuid,text,uuid,text,text,bigint)', 'EXECUTE')
+            and has_function_privilege(current_user, 'ai_billing.finalize_request(uuid,text,text,text,text,text,text,bigint,bigint,bigint,bigint,text,jsonb,text)', 'EXECUTE')
             as allowed`;
         if (identity?.allowed !== true) throw new Error("BILLING_ROLE_INVALID");
         const result = await work(sql);
@@ -81,18 +85,6 @@ export function billingFields(outcome: BillingOutcome) {
   };
 }
 
-// Direct insert is retained ONLY for the authenticated local rollback-only DB
-// verification. Production request starts must use reserveBillingRow instead.
-// The role is trusted server-side; the SECURITY INVOKER reservation is not a
-// database-wide enforcement boundary against someone holding its DB credentials.
-export async function insertBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
-  actorUserId: string, mode: "json" | "stream", model: string) {
-  const rows = await sql<{ request_id: string }[]>`
-    insert into ai_billing.requests (request_id, client_id, actor_user_id, request_mode, requested_model)
-    values (${requestId}, ${clientId}, ${actorUserId}, ${mode}, ${model}) returning request_id`;
-  if (rows.length !== 1 || rows[0].request_id !== requestId) throw new Error("BILLING_START_FAILED");
-}
-
 export type BudgetDenial = "BUDGET_UNCONFIGURED" | "BUDGET_EXCEEDED" | "BUDGET_UNRESOLVED";
 export type ReservationDecision = "RESERVED" | BudgetDenial;
 
@@ -119,16 +111,13 @@ export async function finalizeBillingRow(sql: BillingSql, requestId: string, cli
   outcome: BillingOutcome) {
   const f = billingFields(outcome);
   const rows = await sql<{ request_id: string }[]>`
-    update ai_billing.requests set
-      provider_response_id = ${f.providerId}, provider_model = ${f.model}, service_tier = ${f.tier},
-      status = ${outcome.status}, cost_status = ${f.estimated ? "estimated" : "unavailable"},
-      input_tokens = ${f.usage?.i ?? null}, output_tokens = ${f.usage?.o ?? null}, total_tokens = ${f.usage?.t ?? null},
-      estimated_nano_usd = ${f.estimated?.estimatedNanoUsd ?? null},
-      pricing_version = ${f.estimated?.pricingVersion ?? null},
-      cost_snapshot = ${f.estimated ? JSON.stringify(f.estimated) : null}::text::jsonb,
-      cost_reason = ${f.reason}, finished_at = greatest(clock_timestamp(), started_at)
-    where request_id = ${requestId} and client_id = ${clientId} and status = 'started'
-    returning request_id`;
+    select ai_billing.finalize_request(
+      ${requestId}::uuid, ${clientId}::text, ${outcome.status}::text, ${f.estimated ? "estimated" : "unavailable"}::text,
+      ${f.providerId}::text, ${f.model}::text, ${f.tier}::text,
+      ${f.usage?.i ?? null}::bigint, ${f.usage?.o ?? null}::bigint, ${f.usage?.t ?? null}::bigint,
+      ${f.estimated?.estimatedNanoUsd ?? null}::bigint, ${f.estimated?.pricingVersion ?? null}::text,
+      ${f.estimated ? JSON.stringify(f.estimated) : null}::text::jsonb, ${f.reason}::text
+    )::text as request_id`;
   if (rows.length !== 1 || rows[0].request_id !== requestId) throw new Error("BILLING_FINISH_FAILED");
 }
 

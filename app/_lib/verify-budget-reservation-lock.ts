@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { billingSqlState, reserveBillingRow } from "@/app/_lib/admin-billing-ledger";
 import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
+import { estimateAdminRequestReservation } from "@/app/_lib/openai-pricing";
 import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
 
 type Sql = Awaited<ReturnType<ReturnType<typeof createClientBillingConnection>["reserve"]>>;
@@ -46,7 +47,9 @@ export async function verifyBudgetReservationLock(clientId: AdminClientId) {
   let phase = "RESERVATION_PROBE_FAILED";
   const actor = randomUUID();
   const ids = [randomUUID(), randomUUID(), randomUUID()];
-  const reserve = (sql: Sql, id: string) => reserveBillingRow(sql, id, clientId, actor, "json", "gpt-6.2-sol", 1);
+  const amount = estimateAdminRequestReservation("gpt-6.2-sol");
+  if (amount === null) return { ok: false as const, clientId, code: "RESERVATION_PROBE_MODEL_INVALID" };
+  const reserve = (sql: Sql, id: string) => reserveBillingRow(sql, id, clientId, actor, "json", "gpt-6.2-sol", amount);
   try {
     // Session A executes the real function and holds its xact lock even on denial.
     await probeTransaction(clientId, async (first, firstPid) => {
