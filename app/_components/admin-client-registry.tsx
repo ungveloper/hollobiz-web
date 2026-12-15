@@ -182,7 +182,7 @@ export default function AdminClientRegistry() {
             </CardContent>
           </Card>
         )}
-        <p className="text-xs text-muted-foreground">DB 설치 상태는 중앙 등록 기록입니다. 실제 연결 검증 및 활성화는 다음 구현에서 제공됩니다. 기존 고객사 예산은 관리 버튼에서 설정할 수 있습니다.</p>
+        <p className="text-xs text-muted-foreground">DB 설치 상태는 중앙 등록 기록입니다. 기존 고객사의 실제 연결 검증 및 예산 관리는 관리 버튼에서 이용할 수 있습니다. 중앙 상태 동기화 및 활성화는 아직 제공되지 않습니다.</p>
       </div>
       {selected && <AdminClientBudgetSheet key={selected.id} client={selected} onClose={() => setSelected(null)} />}
     </AdminContent>
