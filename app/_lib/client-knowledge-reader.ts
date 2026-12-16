@@ -4,6 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import postgres from "postgres";
+import { parseLearningCatalog } from "@/app/_lib/learning-structure";
 import type { ClientMembership } from "@/app/_lib/client-auth-access";
 
 export const validKnowledgeClientId = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_]{0,45}$/.test(v) && v === v.trim() && !v.startsWith("pg_");
@@ -58,9 +59,8 @@ export function parseApprovedKnowledge(rows: unknown, after: string | null, limi
   });
 }
 
-// Internal only: the caller must hold the central runtime lock and derive role from a live membership.
-export async function readApprovedKnowledge(config:KnowledgeReader, role:ClientMembership["role"], after:string|null, limit:number) {
-  if (!validRole(role) || (after !== null && !validKnowledgeCursor(after)) || !validKnowledgeLimit(limit)) throw Error("KNOWLEDGE_INVALID_INPUT");
+// Internal only: the caller must hold the central runtime lock and derive role from live authorization.
+async function withKnowledgeReader<T>(config:KnowledgeReader,work:(sql:Awaited<ReturnType<ReturnType<typeof postgres>["reserve"]>>)=>Promise<T>) {
   const host=config.host, expectedRole=`${config.id}_knowledge_read`;
   const db=postgres({host,port:5432,database:"postgres",username:`${expectedRole}.${config.project}`,password:config.password,
     ssl:{ca:config.ca,rejectUnauthorized:true,servername:host,checkServerIdentity:(_name:string,peer:PeerCertificate)=>checkServerIdentity(host,peer)},
@@ -81,11 +81,30 @@ export async function readApprovedKnowledge(config:KnowledgeReader, role:ClientM
         if(check?.allowed!==true)throw Error("KNOWLEDGE_ROLE_INVALID");
         const [identity]=await sql<{client_id:string|null}[]>`select ai_knowledge.reader_identity_v1() as client_id`;
         if(identity?.client_id!==config.id)throw Error("KNOWLEDGE_IDENTITY_INVALID");
-        const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${role},${after}::uuid,${limit}) order by entry_id`;
-        const result=parseApprovedKnowledge(rows,after,limit);
+        const result=await work(sql);
         await sql`commit`;
         return result;
       } catch(error) { await sql`rollback`.catch(()=>undefined); throw error; }
     } finally { await sql.release(); }
   } finally { clearTimeout(deadline); await db.end({timeout:0}).catch(()=>undefined); }
+}
+
+export async function readApprovedKnowledge(config:KnowledgeReader, role:ClientMembership["role"], after:string|null, limit:number) {
+  if (!validRole(role) || (after !== null && !validKnowledgeCursor(after)) || !validKnowledgeLimit(limit)) throw Error("KNOWLEDGE_INVALID_INPUT");
+  return withKnowledgeReader(config,async sql=>{
+    const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${role},${after}::uuid,${limit}) order by entry_id`;
+    return parseApprovedKnowledge(rows,after,limit);
+  });
+}
+
+// Server-internal only. No route or browser permission is added by this step.
+export async function readLearningCatalog(config:KnowledgeReader,role:ClientMembership["role"]) {
+  if(!validRole(role))throw Error("KNOWLEDGE_INVALID_INPUT");
+  return withKnowledgeReader(config,async sql=>{
+    const [check]=await sql<{allowed:boolean}[]>`select exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_knowledge.read_learning_catalog_v1(text,text)') and p.prosecdef and r.rolname=${config.id+"_knowledge_exec"} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE'))) as allowed`;
+    if(check?.allowed!==true)throw Error("LEARNING_CATALOG_ROLE_INVALID");
+    const rows=await sql<{catalog:unknown}[]>`select ai_knowledge.read_learning_catalog_v1(${config.id},${role}) as catalog`;
+    if(rows.length!==1)throw Error("LEARNING_CATALOG_INVALID");
+    return parseLearningCatalog(rows[0].catalog);
+  });
 }
