@@ -55,8 +55,8 @@ export async function verifyModelMetadata(id: AdminClientId) {
     const model=await r.json();return model?.object==="model"&&model.id===ai.model;
   } catch {return false;}
 }
-export async function verifyClientInstallation(id: string, actor: string) {
-  if (!isBudgetClient(id)) return verifyNewInstallation(id);
+export async function verifyClientInstallation(id: string, actor: string, runtime?: NewClientRuntime | null) {
+  if (!isBudgetClient(id)) return verifyNewInstallation(id, runtime === undefined ? resolveNewClientRuntime(id) : runtime);
   const [db,manager,model]=await Promise.all([
     inspectDatabase(id,()=>createClientBillingConnection(id),`${id}_install_inspector`),
     manageBudget({action:"read",clientId:id},actor).then(x=>x.code==="OK").catch(()=>false),
@@ -97,8 +97,7 @@ async function inspectNewManager(config: NewClientRuntime) {
     } finally {clearTimeout(deadline);await db.end({timeout:0}).catch(()=>undefined);}
   } catch {return false;}
 }
-async function verifyNewInstallation(id: string) {
-  const config=resolveNewClientRuntime(id);
+async function verifyNewInstallation(id: string, config: NewClientRuntime | null) {
   const result={clientId:id,billing:false,knowledge:false,budgetManager:false,model:false,supabaseConfigured:!!config,checkedAt:""};
   if (config) {
     const db=await inspectDatabase(id,()=>createNewClientRuntimeConnection(config,"writer"),`${id}_install_inspect`);

@@ -4,6 +4,7 @@ import { validNewClientId } from "@/app/_lib/client-registry-validation";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
 import { getUsdKrwRate } from "@/app/_lib/admin-exchange-rate";
 import { recordInstallationVerification } from "@/app/_lib/admin-installation-sync";
+import { resolveNewClientRuntime } from "@/app/_lib/new-client-runtime";
 import { verifyClientInstallation } from "@/app/_lib/admin-client-installation";
 const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
 const fail=(status:number,code:string)=>Response.json({ok:false,code},{status,headers});
@@ -32,10 +33,11 @@ export async function POST(request:Request){
     const id=input.clientId;if(!isBudgetClient(id)&&!validNewClientId(id))return fail(400,"INVALID_REQUEST");
     const statuses=isBudgetClient(id)?["provisioning","active"]:["draft","provisioning","active"];
     if(!data.clients.some((c:{id?:string;status?:string})=>c.id===id&&statuses.includes(c.status??"")))return fail(409,"CLIENT_NOT_READY");
-    const verification=await verifyClientInstallation(id,session.user.id);
+    const runtime=isBudgetClient(id)?undefined:resolveNewClientRuntime(id);
+    const verification=await verifyClientInstallation(id,session.user.id,runtime);
     const currentSession=await getAdminSession(auth);
     if(!currentSession||currentSession.user.id!==session.user.id)return fail(401,"UNAUTHORIZED");
-    const saved=await recordInstallationVerification(id,session.user.id,verification);
+    const saved=await recordInstallationVerification(id,session.user.id,verification,runtime);
     if(saved!=="OK")return fail(saved==="STALE_CHECK"?409:503,saved==="STALE_CHECK"?"STALE_CHECK":"SYNC_FAILED");
     return Response.json({ok:true,verification,synchronized:true},{headers});
   }catch{return fail(503,"CONNECTION_CHECK_FAILED");}

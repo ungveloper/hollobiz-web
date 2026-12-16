@@ -2,7 +2,8 @@ import "server-only";
 
 import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
 import { billingSqlState } from "@/app/_lib/admin-billing-ledger";
-import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
+import { isBudgetClient } from "@/app/_lib/client-budget-input";
+import { createNewClientRuntimeConnection, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
 
 type BudgetRow = {
   client_id: string;
@@ -30,7 +31,7 @@ function usd(nano: bigint) {
 }
 
 // All monetary integers remain exact and JSON-safe, even beyond JS Number range.
-export function summarizeMonthlyBudget(clientId: AdminClientId, row: BudgetRow) {
+export function summarizeMonthlyBudget(clientId: string, row: BudgetRow) {
   if (row.client_id !== clientId || !/^[1-9][0-9]{3}-(0[1-9]|1[0-2])-01$/.test(row.month_start)) {
     throw new Error("BUDGET_ROW_INVALID");
   }
@@ -68,9 +69,10 @@ export function summarizeMonthlyBudget(clientId: AdminClientId, row: BudgetRow) 
 }
 
 // Read-only, using the existing tenant-specific restricted connection. Never call AI.
-export async function readAdminMonthlyBudget(clientId: AdminClientId) {
+export async function readAdminMonthlyBudget(clientId: string, config?: NewClientRuntime) {
   try {
-    const db = createClientBillingConnection(clientId);
+    if (config ? config.id !== clientId || isBudgetClient(clientId) : !isBudgetClient(clientId)) throw Error("DB_CONFIG_INVALID");
+    const db = config ? createNewClientRuntimeConnection(config,"writer") : isBudgetClient(clientId) ? createClientBillingConnection(clientId) : (()=>{throw Error("DB_CONFIG_INVALID")})();
     const deadline = setTimeout(() => { void db.end({ timeout: 0 }).catch(() => undefined); }, 25_000);
     try {
       const sql = await db.reserve();
@@ -91,6 +93,15 @@ export async function readAdminMonthlyBudget(clientId: AdminClientId) {
               and not has_table_privilege(current_user, 'ai_billing.monthly_budgets', 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
               and not has_any_column_privilege(current_user, 'ai_billing.monthly_budgets', 'INSERT, UPDATE, REFERENCES') as allowed`;
           if (identity?.allowed !== true) throw new Error("BUDGET_ROLE_INVALID");
+          if (config) {
+            const [access]=await sql<{allowed:boolean}[]>`select exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_billing.inspect_installation_v1()') and p.prosecdef and p.provolatile='s' and r.rolname=${`${clientId}_install_inspect`} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role') and has_function_privilege(a.oid,p.oid,'EXECUTE')))
+              and not has_schema_privilege(current_user,'ai_billing','CREATE')
+              and not has_table_privilege(current_user,'ai_billing.requests','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+              and not has_any_column_privilege(current_user,'ai_billing.requests','INSERT,UPDATE,REFERENCES') as allowed`;
+            if(access?.allowed!==true)throw Error("TENANT_INSPECTOR_INVALID");
+            const [probe] = await sql<{result:{identity?:boolean;tables?:boolean;isolated?:boolean}}[]>`select ai_billing.inspect_installation_v1() as result`;
+            if (probe?.result?.identity!==true || probe.result.tables!==true || probe.result.isolated!==true) throw Error("TENANT_IDENTITY_INVALID");
+          }
           // One statement snapshot, KST calendar month, attributed by request start time.
           const rows = await sql<BudgetRow[]>`
             with period as (

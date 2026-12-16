@@ -40,7 +40,7 @@ export function resolveNewClientRuntime(id: unknown, env: NodeJS.ProcessEnv = pr
     }
     const ca = readFileSync(certPath, "utf8"), cert = new X509Certificate(ca);
     if (!cert.ca || Date.parse(cert.validFrom) > Date.now() || Date.parse(cert.validTo) <= Date.now()) return null;
-    return { id, project, host: uri.hostname, writerPassword, managerPassword, ca, apiKey, model };
+    return { id, project, host: uri.hostname, writerPassword, managerPassword, ca, apiKey, model, publishableKey };
   } catch { return null; }
 }
 export type NewClientRuntime = NonNullable<ReturnType<typeof resolveNewClientRuntime>>;

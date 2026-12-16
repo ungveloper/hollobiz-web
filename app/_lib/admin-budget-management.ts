@@ -1,13 +1,15 @@
 import "server-only";
 import { createBudgetManagerConnection } from "@/app/_lib/client-budget-connection";
 import { readAdminMonthlyBudget } from "@/app/_lib/admin-monthly-budget";
-import type { BudgetAction } from "@/app/_lib/client-budget-input";
+import { isBudgetClient, type BudgetAction } from "@/app/_lib/client-budget-input";
+import { createNewClientRuntimeConnection, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
 
-export async function manageBudget(input: BudgetAction, actor: string) {
+export async function manageBudget(input: BudgetAction, actor: string, config?: NewClientRuntime) {
   const clientId = input.clientId;
-  const budget = await readAdminMonthlyBudget(clientId);
+  if (config ? config.id!==clientId || isBudgetClient(clientId) : !isBudgetClient(clientId)) throw Error("DB_CONFIG_INVALID");
+  const budget = await readAdminMonthlyBudget(clientId,config);
   if (!budget.ok) throw new Error("BUDGET_READ_FAILED");
-  const db = createBudgetManagerConnection(clientId);
+  const db = config ? createNewClientRuntimeConnection(config,"manager") : isBudgetClient(clientId) ? createBudgetManagerConnection(clientId) : (()=>{throw Error("DB_CONFIG_INVALID")})();
   const deadline = setTimeout(()=>{void db.end({timeout:0}).catch(()=>undefined)},25000);
   try {
     const sql = await db.reserve();
@@ -44,7 +46,7 @@ export async function manageBudget(input: BudgetAction, actor: string) {
         if (row.code !== "OK") return { code:row.code, budget };
         if (verify) return { code:"OK", budget, verifiedRollback:true };
         // Do not retry a committed write. A failed readback requires manual refresh.
-        const after = await readAdminMonthlyBudget(clientId);
+        const after = await readAdminMonthlyBudget(clientId,config);
         return { code:"OK", budget:after.ok ? after : null };
       } catch (error) { await sql`rollback`.catch(()=>undefined); throw error; }
     } finally { await sql.release(); }

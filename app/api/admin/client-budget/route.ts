@@ -1,6 +1,9 @@
 import { createAdminSupabaseClient, getAdminSession } from "@/app/_lib/admin-supabase-auth";
 import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
-import { parseBudgetAction } from "@/app/_lib/client-budget-input";
+import { resolveNewClientRuntime } from "@/app/_lib/new-client-runtime";
+import { authorizeNewClientBudget } from "@/app/_lib/new-client-binding";
+import { readAdminBillingUsage } from "@/app/_lib/admin-billing-usage";
+import { isBudgetClient, parseBudgetAction } from "@/app/_lib/client-budget-input";
 import { manageBudget } from "@/app/_lib/admin-budget-management";
 import { getClientOpenAIConfig, getClientSupabaseConfig } from "@/app/_lib/client-infrastructure";
 
@@ -41,10 +44,20 @@ export async function POST(request: Request) {
     if (error || !data || typeof data!=="object") return fail(503,"REGISTRY_UNAVAILABLE");
     if (data.ok!==true) return fail(403,"UNAUTHORIZED");
     if (!Array.isArray(data.clients)) return fail(503,"REGISTRY_UNAVAILABLE");
-    if (!data.clients.some((c: {id?:string;status?:string})=>c.id===input.clientId && ["provisioning","active"].includes(c.status??""))) return fail(409,"CLIENT_NOT_READY");
-    const result = await manageBudget(input,session.user.id);
+    const legacyId = isBudgetClient(input.clientId) ? input.clientId : null;
+    const statuses = legacyId ? ["provisioning","active"] : ["draft","provisioning","active"];
+    if (!data.clients.some((c: {id?:string;status?:string})=>c.id===input.clientId && statuses.includes(c.status??""))) return fail(409,"CLIENT_NOT_READY");
+    const runtime = legacyId ? undefined : resolveNewClientRuntime(input.clientId);
+    if (!legacyId) {
+      if (!runtime || !await authorizeNewClientBudget(runtime,session.user.id)) return fail(409,"CONNECTION_REVERIFY_REQUIRED");
+      const current = await getAdminSession(auth);
+      if (!current || current.user.id!==session.user.id) return fail(401,"UNAUTHORIZED");
+    }
+    const result = await manageBudget(input,session.user.id,runtime??undefined);
     if (result.code!=="OK") return fail(409,result.code);
-    const ai = getClientOpenAIConfig(input.clientId), db = getClientSupabaseConfig(input.clientId);
-    return Response.json({ok:true,...result,configuration:{model:ai?.model??null,openaiConfigured:!!ai,supabaseConfigured:!!db}},{headers});
+    const ai = legacyId ? getClientOpenAIConfig(legacyId) : runtime, db = legacyId ? getClientSupabaseConfig(legacyId) : runtime;
+    // A usage failure does not obscure a committed budget write; no retries.
+    const usage = input.action==="verify" ? null : await readAdminBillingUsage(input.clientId,runtime??undefined);
+    return Response.json({ok:true,...result,usage:usage?.ok ? usage : null,configuration:{model:ai?.model??null,openaiConfigured:!!ai,supabaseConfigured:!!db}},{headers});
   } catch { return fail(503,"BUDGET_OPERATION_FAILED"); }
 }
