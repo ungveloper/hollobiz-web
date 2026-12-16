@@ -66,7 +66,7 @@ async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Cla
   try{
     if(signal.aborted){outcome={status:"cancelled",reason:"REQUEST_ABORTED"};}
     else{
-      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_STRUCTURE_INSTRUCTIONS,input:JSON.stringify({message:input,catalog}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure",strict:true,schema:LEARNING_STRUCTURE_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
+      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_STRUCTURE_INSTRUCTIONS,input:JSON.stringify({message:input,catalog}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_access",strict:true,schema:LEARNING_STRUCTURE_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
       if(!r.ok){await r.body?.cancel().catch(()=>undefined);outcome={status:"failed",reason:"CLASSIFIER_HTTP_ERROR"};}
       else{
         const data=record(await r.json());
