@@ -9,7 +9,8 @@ import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
 import type { LearningCatalog } from "@/app/_lib/learning-structure";
 import type { ComparisonSnapshot } from "@/app/_lib/learning-comparison";
 import { LEARNING_COMPARISON_PLAN_INSTRUCTIONS, LEARNING_COMPARISON_PLAN_SCHEMA, parseComparedLearningPlan, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
-import { readLearningCatalog, readLearningComparisonSnapshot, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import { readLearningCatalog, readLearningComparisonContext, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import { LEARNING_SEARCH_CONTEXT_INSTRUCTIONS, type LearningSearchResult } from "@/app/_lib/learning-search-context";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
 import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
 
@@ -49,26 +50,26 @@ type Classification = {intent:StoredConversationIntent;draft?:{plan:ComparedLear
 async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Classification> {
   const unclassified:Classification={intent:"unclassified"};
   if(signal.aborted)return unclassified;
-  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:ComparisonSnapshot|undefined;
+  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:ComparisonSnapshot|undefined,search:LearningSearchResult|undefined;
   const start=await admitAdminAssistant(ctx.id,ctx.actor,"json",signal,async(config,runtime)=>{
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     const candidate=resolveKnowledgeReader(ctx.id);
     if(!candidate||candidate.id!==ctx.writer.id||candidate.project!==ctx.writer.project||candidate.host!==ctx.writer.host||candidate.ca!==ctx.writer.ca)return fail(503,"KNOWLEDGE_UNAVAILABLE");
     // This internal root-only classification uses owner-visible approved metadata, not a browser-selected role.
-    try{catalog=await readLearningCatalog(candidate,"owner");snapshot=await readLearningComparisonSnapshot(candidate);reader=candidate;}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    try{catalog=await readLearningCatalog(candidate,"owner");const context=await readLearningComparisonContext(candidate,input);snapshot=context.snapshot;search=context.search;reader=candidate;}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     return null;
   });
   if(!start.ok)return unclassified;
-  if(!catalog||!reader||!snapshot){await start.billing.finish({status:"failed",reason:"CLASSIFIER_CATALOG_MISSING"});return unclassified;}
+  if(!catalog||!reader||!snapshot||!search){await start.billing.finish({status:"failed",reason:"CLASSIFIER_CATALOG_MISSING"});return unclassified;}
   let outcome:BillingOutcome={status:"unknown",reason:"CLASSIFIER_RESULT_UNKNOWN"};
   let plan:ComparedLearningPlan|null=null;
   const timeout=AbortSignal.timeout(15000);
   try{
     if(signal.aborted){outcome={status:"cancelled",reason:"REQUEST_ABORTED"};}
     else{
-      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_COMPARISON_PLAN_INSTRUCTIONS,input:JSON.stringify({message:input,catalog,approved_entries:snapshot.entries}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_comparison",strict:true,schema:LEARNING_COMPARISON_PLAN_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
+      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_COMPARISON_PLAN_INSTRUCTIONS+"\n"+LEARNING_SEARCH_CONTEXT_INSTRUCTIONS,input:JSON.stringify({message:input,catalog,approved_entries:snapshot.entries,lexical_search:search}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_comparison",strict:true,schema:LEARNING_COMPARISON_PLAN_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
       if(!r.ok){await r.body?.cancel().catch(()=>undefined);outcome={status:"failed",reason:"CLASSIFIER_HTTP_ERROR"};}
       else{
         const data=record(await r.json());

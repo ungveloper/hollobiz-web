@@ -7,6 +7,7 @@ import postgres from "postgres";
 import { parseLearningCatalog } from "@/app/_lib/learning-structure";
 import { makeComparisonSnapshot, MAX_COMPARISON_ENTRIES } from "@/app/_lib/learning-comparison";
 import type { ClientMembership } from "@/app/_lib/client-auth-access";
+import { bindSearchToSnapshot, LEARNING_SEARCH_LIMIT, parseLearningSearchResult, searchQueryEligible, type LearningSearchResult } from "@/app/_lib/learning-search-context";
 
 export const validKnowledgeClientId = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_]{0,45}$/.test(v) && v === v.trim() && !v.startsWith("pg_");
 export const validKnowledgeCursor = (v: unknown): v is string => typeof v === "string" && v.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -61,7 +62,7 @@ export function parseApprovedKnowledge(rows: unknown, after: string | null, limi
 }
 
 // Internal only: the caller must hold the central runtime lock and derive role from live authorization.
-async function withKnowledgeReader<T>(config:KnowledgeReader,work:(sql:Awaited<ReturnType<ReturnType<typeof postgres>["reserve"]>>)=>Promise<T>) {
+async function withKnowledgeReader<T>(config:KnowledgeReader,work:(sql:Awaited<ReturnType<ReturnType<typeof postgres>["reserve"]>>)=>Promise<T>,consistent=false) {
   const host=config.host, expectedRole=`${config.id}_knowledge_read`;
   const db=postgres({host,port:5432,database:"postgres",username:`${expectedRole}.${config.project}`,password:config.password,
     ssl:{ca:config.ca,rejectUnauthorized:true,servername:host,checkServerIdentity:(_name:string,peer:PeerCertificate)=>checkServerIdentity(host,peer)},
@@ -70,7 +71,8 @@ async function withKnowledgeReader<T>(config:KnowledgeReader,work:(sql:Awaited<R
   try {
     const sql=await db.reserve();
     try {
-      await sql`begin read only`;
+      if(consistent)await sql`begin isolation level repeatable read read only`;
+      else await sql`begin read only`;
       try {
         await sql`set local statement_timeout='8s'`;
         const [check]=await sql<{allowed:boolean}[]>`select current_user=${expectedRole} and session_user=current_user
@@ -121,4 +123,30 @@ export async function readLearningComparisonSnapshot(config:KnowledgeReader) {
     const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${null}::uuid,${MAX_COMPARISON_ENTRIES+1}) order by entry_id`;
     return makeComparisonSnapshot(parseApprovedKnowledge(rows,null,MAX_COMPARISON_ENTRIES+1));
   });
+}
+
+// Root classification only. Caller holds the central lock, verifies live root
+// and binds credentials to the selected tenant. Never accept a browser role.
+export async function readLearningComparisonContext(config:KnowledgeReader,input:string) {
+  return withKnowledgeReader(config,async sql=>{
+    const [check]=await sql<{allowed:boolean}[]>`select count(*)=2
+      and coalesce(bool_and(p.prosecdef and p.provolatile='s' and r.rolname=${config.id+"_knowledge_exec"}
+      and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls)
+      and has_function_privilege(current_user,p.oid,'EXECUTE')
+      and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE'))
+      and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee=0 and a.privilege_type='EXECUTE')),false) as allowed
+      from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.search_learning_candidates_v1(text,text,text,integer)'))`;
+    if(check?.allowed!==true)throw Error("LEARNING_SEARCH_ROLE_INVALID");
+    // Preserve v3 bounds and UUID ordering. Never replace this read with a candidate subset.
+    const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${null}::uuid,${MAX_COMPARISON_ENTRIES+1}) order by entry_id`;
+    const snapshot=makeComparisonSnapshot(parseApprovedKnowledge(rows,null,MAX_COMPARISON_ENTRIES+1));
+    let search:LearningSearchResult={status:"not_queried",coverage:"candidate_only"};
+    // Never cut off a long message or misrepresent it as a no-match query.
+    if(searchQueryEligible(input)){
+      const result=await sql<{result:unknown}[]>`select ai_knowledge.search_learning_candidates_v1(${config.id},${"owner"},${input},${LEARNING_SEARCH_LIMIT}) as result`;
+      if(result.length!==1)throw Error("LEARNING_SEARCH_INVALID_RESULT");
+      search=parseLearningSearchResult(result[0].result,LEARNING_SEARCH_LIMIT);
+    }
+    return {snapshot,search:bindSearchToSnapshot(search,snapshot.entries)};
+  },true);
 }
