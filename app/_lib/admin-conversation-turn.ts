@@ -1,0 +1,95 @@
+import "server-only";
+import { admitAdminAssistant, withRuntimeLock } from "@/app/_lib/admin-client-runtime-state";
+import { isBudgetClient } from "@/app/_lib/client-budget-input";
+import { resolveNewClientRuntime, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
+import { runtimeFingerprint } from "@/app/_lib/new-client-binding";
+import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
+import { checkConversationWriter, makeConversationTurn, resolveConversationWriter, sameConversationWriter, saveCompletedConversation, type ConversationWriter, type ConversationTurn } from "@/app/_lib/client-conversation-writer";
+import { CONVERSATION_INTENT_INSTRUCTIONS, CONVERSATION_INTENT_SCHEMA, parseConversationIntentText, type StoredConversationIntent } from "@/app/_lib/conversation-intent";
+import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
+import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
+
+export type ConversationRequest = {token:unknown; verifyRoot:()=>Promise<boolean>};
+type Config = {apiKey:string;model:string};
+type Context = {id:string;actor:string;writer:ConversationWriter;turn:ConversationTurn;config:Config;fingerprint:string|null;request:ConversationRequest};
+type Failure = {ok:false;status:number;code:string};
+const fail=(status:number,code:string):Failure=>({ok:false,status,code});
+const sameConfig=(a:Config,b:Config|null)=>!!b&&a.apiKey===b.apiKey&&a.model===b.model;
+const runtimeMatches=(writer:ConversationWriter,runtime:NewClientRuntime|null)=>runtime===null?isBudgetClient(writer.id):runtime.id===writer.id&&runtime.project===writer.project&&runtime.host===writer.host&&runtime.ca===writer.ca;
+export async function admitConversationTurn(id:string,actor:string,mode:"json"|"stream",signal:AbortSignal,request:ConversationRequest) {
+  let context:Context|undefined;
+  const admitted=await admitAdminAssistant(id,actor,mode,signal,async(config,runtime)=>{
+    if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    const writer=resolveConversationWriter(id);
+    if(!writer||!runtimeMatches(writer,runtime))return fail(503,"CONVERSATION_NOT_CONFIGURED");
+    const turn=makeConversationTurn(writer,actor,request.token);
+    if(!turn)return fail(400,"INVALID_CONVERSATION");
+    const fingerprint=runtime?runtimeFingerprint(runtime):null;
+    if(runtime&&!fingerprint)return fail(409,"CONNECTION_REVERIFY_REQUIRED");
+    try{await checkConversationWriter(writer);}catch{return fail(503,"CONVERSATION_NOT_CONFIGURED");}
+    if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    context={id,actor,writer,turn,config:{apiKey:config.apiKey,model:config.model},fingerprint,request};
+    return null;
+  });
+  if(!admitted.ok)return admitted;
+  if(!context){await admitted.billing.finish({status:"failed",reason:"CONVERSATION_CONTEXT_MISSING"});return fail(503,"CONVERSATION_NOT_CONFIGURED");}
+  return {...admitted,context};
+}
+function matches(ctx:Context,config:Config,runtime:NewClientRuntime|null) {
+  return sameConfig(ctx.config,config)&&runtimeMatches(ctx.writer,runtime)&&(!runtime?ctx.fingerprint===null:runtimeFingerprint(runtime)===ctx.fingerprint)&&sameConversationWriter(ctx.writer,resolveConversationWriter(ctx.id));
+}
+const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
+// Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.
+// A denial or failed classification leaves the completed answer eligible for unclassified storage.
+async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<StoredConversationIntent> {
+  if(signal.aborted)return "unclassified";
+  const start=await admitAdminAssistant(ctx.id,ctx.actor,"json",signal,async(config,runtime)=>{
+    if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    return matches(ctx,config,runtime)?null:fail(409,"CONNECTION_REVERIFY_REQUIRED");
+  });
+  if(!start.ok)return "unclassified";
+  let outcome:BillingOutcome={status:"unknown",reason:"CLASSIFIER_RESULT_UNKNOWN"};
+  let intent:StoredConversationIntent="unclassified";
+  const timeout=AbortSignal.timeout(15000);
+  try{
+    if(signal.aborted){outcome={status:"cancelled",reason:"REQUEST_ABORTED"};}
+    else{
+      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:CONVERSATION_INTENT_INSTRUCTIONS,input,max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"conversation_intent",strict:true,schema:CONVERSATION_INTENT_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
+      if(!r.ok){await r.body?.cancel().catch(()=>undefined);outcome={status:"failed",reason:"CLASSIFIER_HTTP_ERROR"};}
+      else{
+        const data=record(await r.json());
+        outcome={status:data?.status==="completed"?"completed":data?.status==="cancelled"?"cancelled":data?.status==="failed"||data?.status==="incomplete"?"failed":"unknown",reason:"CLASSIFIER_USAGE_MISSING",provider:data};
+        if(data?.status==="completed"&&Array.isArray(data.output)){
+          const parts:string[]=[];let refusal=false;
+          for(const item of data.output){const m=record(item);if(m?.type!=="message"||m.role!=="assistant"||!Array.isArray(m.content))continue;for(const part of m.content){const p=record(part);if(p?.type==="refusal")refusal=true;else if(p?.type==="output_text"&&typeof p.text==="string")parts.push(p.text);}}
+          if(!refusal&&parts.length===1)intent=parseConversationIntentText(parts[0])??"unclassified";
+        }
+      }
+    }
+  }catch{outcome={status:signal.aborted?"cancelled":"unknown",reason:signal.aborted?"REQUEST_ABORTED":timeout.aborted?"CLASSIFIER_TIMEOUT":"CLASSIFIER_RESULT_UNKNOWN"};}
+  if(!await start.billing.finish(outcome))return "unclassified";
+  return intent;
+}
+export type ConversationPersistence = {status:"saved";intent:StoredConversationIntent;conversationToken:string}|{status:"not_saved";intent:StoredConversationIntent};
+// Only after the answer's terminal billing commit. Never throw into provider retry/error handling.
+export async function persistAdminConversation(ctx:Context,input:string,output:string,billingId:string,signal:AbortSignal):Promise<ConversationPersistence> {
+  let intent:StoredConversationIntent="unclassified";
+  const notSaved=():ConversationPersistence=>({status:"not_saved",intent});
+  try{
+    if(signal.aborted||!input.trim()||input.length>4000||Buffer.byteLength(input)>16000||!output.trim()||Buffer.byteLength(output)>65536)return notSaved();
+    intent=await classify(ctx,input,signal);
+    if(signal.aborted)return notSaved();
+    return await withRuntimeLock<ConversationPersistence>(ctx.id,async sql=>{
+      if(signal.aborted||!await ctx.request.verifyRoot())return notSaved();
+      const [state]=await sql<{status:string|null}[]>`select platform.client_runtime_state_v1(${ctx.id},${ctx.actor}::uuid) as status`;
+      const legacy=isBudgetClient(ctx.id);
+      if(state?.status!=="active"&&!(legacy&&state?.status==="provisioning"))return notSaved();
+      const runtime=legacy?null:resolveNewClientRuntime(ctx.id),config=legacy?getClientOpenAIConfig(ctx.id):runtime;
+      if(!config||!matches(ctx,config,runtime))return notSaved();
+      if(runtime){const [row]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${ctx.id},${ctx.actor}::uuid,${runtime.project},${runtime.model},${ctx.fingerprint}) as allowed`;if(row?.allowed!==true)return notSaved();}
+      if(signal.aborted||!await ctx.request.verifyRoot())return notSaved();
+      await saveCompletedConversation(ctx.writer,ctx.actor,ctx.turn,input,output,intent,billingId);
+      return {status:"saved",intent,conversationToken:ctx.turn.token};
+    });
+  }catch{return notSaved();}
+}

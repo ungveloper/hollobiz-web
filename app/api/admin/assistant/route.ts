@@ -56,17 +56,19 @@ export async function POST(request: Request) {
     if (!body.ok) return fail(body.status, body.status === 413 ? "BODY_TOO_LARGE" : "INVALID_JSON");
     if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) return fail(400, "INVALID_REQUEST");
     const value = body.value as Record<string, unknown>;
-    if (Object.keys(value).some(key => !["clientId", "minimumRole", "message", "messages"].includes(key))) {
+    if (Object.keys(value).some(key => !["clientId", "minimumRole", "message", "messages", "conversationToken"].includes(key))) {
       return fail(400, "INVALID_REQUEST");
     }
     const preferences = parseAdminAssistantPreferences(value, true);
     if (!preferences) return fail(400, "INVALID_REQUEST");
+    if ("conversationToken" in value && (typeof value.conversationToken !== "string" || !/^[0-9a-f-]{36}\.[a-f0-9]{64}$/.test(value.conversationToken))) return fail(400,"INVALID_CONVERSATION");
+    const conversation = { token:value.conversationToken, verifyRoot:async()=> (await getAdminSession(client))?.user.id === session.user.id };
     // Streaming mode uses validated transient history; the existing JSON probe is retained.
     if ("messages" in value) {
       if ("message" in value) return fail(400, "INVALID_REQUEST");
       const messages = parseAdminAssistantMessages(value.messages);
       if (!messages) return fail(400, "INVALID_REQUEST");
-      const result = await streamAdminAssistantReply(preferences, messages, request.signal, session.user.id);
+      const result = await streamAdminAssistantReply(preferences, messages, request.signal, session.user.id, conversation);
       return result.ok ? result.response : fail(result.status, result.code);
     }
     if (typeof value.message !== "string" ||
@@ -75,11 +77,11 @@ export async function POST(request: Request) {
     }
     // Only the verified platform administrator can access this development endpoint.
     // The billing ledger is server-selected; minimumRole never grants authorization.
-    const result = await generateAdminAssistantReply(preferences, value.message.trim(), request.signal, session.user.id);
+    const result = await generateAdminAssistantReply(preferences, value.message.trim(), request.signal, session.user.id, conversation);
     if (!result.ok) return fail(result.status, result.code);
     return Response.json({
       ok: true, clientId: preferences.clientId, minimumRole: preferences.minimumRole,
-      billingRequestId: result.billingRequestId, text: result.text, model: result.model, usage: result.usage, cost: result.cost,
+      billingRequestId: result.billingRequestId, text: result.text, model: result.model, usage: result.usage, cost: result.cost, persistence: result.persistence,
     }, { headers });
   } catch {
     return fail(503, "SERVICE_UNAVAILABLE");

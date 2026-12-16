@@ -6,6 +6,8 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import { useMemo, useState } from "react";
 
 const errorMessages: Readonly<Record<string, string>> = {
+  CONVERSATION_NOT_CONFIGURED: "고객사의 대화 저장 연결을 확인해 주세요.",
+  INVALID_CONVERSATION: "대화 연결 정보가 유효하지 않습니다. 새 대화를 시작해 주세요.",
   BUDGET_UNCONFIGURED: "해당 고객사의 월간 AI 예산이 설정되지 않았습니다.",
   BUDGET_EXCEEDED: "해당 고객사의 사용 가능한 AI 예산이 부족합니다.",
   BUDGET_UNRESOLVED: "정산되지 않은 AI 비용이 있어 요청을 진행할 수 없습니다.",
@@ -36,13 +38,29 @@ function getErrorMessage(error: Error): string {
     : "답변을 생성하지 못했습니다. 연결 상태를 확인해 주세요.";
 }
 
+function persistenceOf(metadata:unknown) {
+  if (!metadata || typeof metadata !== "object" || !("persistence" in metadata)) return null;
+  const value = metadata.persistence;
+  if (!value || typeof value !== "object" || !("status" in value)) return null;
+  return value;
+}
+
 export function useAdminAssistantChat() {
   const [transport] = useState(() =>
     new DefaultChatTransport<UIMessage>({
       api: "/api/admin/assistant",
       credentials: "same-origin",
-      prepareSendMessagesRequest: ({ body, messages }) => ({
-        body: {
+      prepareSendMessagesRequest: ({ body, messages }) => {
+        let token: string | undefined;
+        for (const message of [...messages].reverse()) {
+          if (message.role !== "assistant") continue;
+          const metadata = message.metadata;
+          if (!metadata || typeof metadata !== "object" || !("clientId" in metadata) || metadata.clientId !== body?.clientId) continue;
+          const p = persistenceOf(metadata);
+          if (p?.status === "saved" && "conversationToken" in p && typeof p.conversationToken === "string") {token=p.conversationToken;break;}
+        }
+        return {body: {
+          ...(token ? {conversationToken:token} : {}),
           clientId: body?.clientId,
           minimumRole: body?.minimumRole,
           messages: messages.map((message) => ({
@@ -51,13 +69,17 @@ export function useAdminAssistantChat() {
               .map((part) => part.type === "text" ? part.text : "")
               .join(""),
           })),
-        },
-      }),
+        }};
+      },
     }),
   );
 
   const chat = useChat({
     transport,
+    onFinish: ({message}) => {
+      const p=persistenceOf(message.metadata);
+      if(p?.status === "not_saved") toast.add({type:"error",title:"답변은 완료되었지만 대화 저장을 확인하지 못했습니다.",description:"같은 답변을 다시 요청하지 말고 연결 상태를 확인해 주세요."});
+    },
     onError: (error) => {
       toast.add({
         type: "error",

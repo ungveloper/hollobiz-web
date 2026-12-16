@@ -15,10 +15,10 @@ const secret = /^[a-f0-9]{64}$/;
 
 // The existing writer URI supplies only the verified network endpoint and CA.
 // Never use its password for knowledge reads. No generic or cross-client fallback.
-export function resolveKnowledgeReader(id: unknown, env: NodeJS.ProcessEnv = process.env) {
+export function resolveTenantKnowledgeCredential(id: unknown, kind: "KNOWLEDGE" | "CONVERSATION", env: NodeJS.ProcessEnv = process.env) {
   if (!validKnowledgeClientId(id)) return null;
   try {
-    const suffix = id.toUpperCase(), key = `SUPABASE_KNOWLEDGE_PASSWORD_${suffix}`;
+    const suffix = id.toUpperCase(), key = `SUPABASE_${kind}_PASSWORD_${suffix}`;
     const project = ref(env[`SUPABASE_URL_${suffix}`]), root = ref(env.SUPABASE_URL_HOLLOBIZ), other = ref(env.SUPABASE_URL_CHEONGMAEK);
     const password = env[key];
     if (!project || !root || !other || root === other || ref(env.NEXT_PUBLIC_SUPABASE_URL) !== root || !password || !secret.test(password)) return null;
@@ -31,13 +31,16 @@ export function resolveKnowledgeReader(id: unknown, env: NodeJS.ProcessEnv = pro
       if (!value || name === key) continue;
       if (name.startsWith("SUPABASE_URL_") && name !== `SUPABASE_URL_${suffix}` && ref(value) === project) return null;
       if (name.startsWith("SUPABASE_DB_URL_") && decodeURIComponent(new URL(value).password) === password) return null;
-      if ((name.startsWith("SUPABASE_BUDGET_PASSWORD_") || name.startsWith("SUPABASE_KNOWLEDGE_PASSWORD_") || name === "SUPABASE_INSTALL_SYNC_PASSWORD") && value === password) return null;
+      if ((name.startsWith("SUPABASE_BUDGET_PASSWORD_") || name.startsWith("SUPABASE_KNOWLEDGE_PASSWORD_") || name.startsWith("SUPABASE_CONVERSATION_PASSWORD_") || name === "SUPABASE_INSTALL_SYNC_PASSWORD") && value === password) return null;
       if (name.startsWith("NEXT_PUBLIC_") && value.includes(password)) return null;
     }
     const ca = readFileSync(certPath, "utf8"), cert = new X509Certificate(ca);
     if (!cert.ca || Date.parse(cert.validFrom) > Date.now() || Date.parse(cert.validTo) <= Date.now()) return null;
     return {id, project, host:u.hostname, ca, password};
   } catch { return null; }
+}
+export function resolveKnowledgeReader(id: unknown, env: NodeJS.ProcessEnv = process.env) {
+  return resolveTenantKnowledgeCredential(id, "KNOWLEDGE", env);
 }
 export type KnowledgeReader = NonNullable<ReturnType<typeof resolveKnowledgeReader>>;
 export type ApprovedKnowledge = {entryId:string;revisionNo:number;title:string;content:string};

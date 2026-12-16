@@ -2,7 +2,7 @@ import "server-only";
 import { createInstallationSyncConnection } from "@/app/_lib/client-install-sync-connection";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
 import { validNewClientId } from "@/app/_lib/client-registry-validation";
-import { resolveNewClientRuntime } from "@/app/_lib/new-client-runtime";
+import { resolveNewClientRuntime, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
 import { runtimeFingerprint } from "@/app/_lib/new-client-binding";
 import { getClientOpenAIConfig, getClientSupabaseConfig } from "@/app/_lib/client-infrastructure";
 import { startAdminBillingRequest, type BillingRequest } from "@/app/_lib/admin-billing-ledger";
@@ -59,7 +59,7 @@ export async function changeClientRuntimeState(input:RuntimeStateAction,actor:st
 // The authorization boundary is the committed reservation under the central lock.
 // Suspension after this point does not cancel an admitted request or its settlement.
 // An uncertain central commit never starts generation; the tenant reservation stays held.
-export async function admitAdminAssistant(id:string,actor:string,mode:"json"|"stream",signal:AbortSignal):Promise<Failure|{ok:true;config:{apiKey:string;model:string};billing:BillingRequest}> {
+export async function admitAdminAssistant(id:string,actor:string,mode:"json"|"stream",signal:AbortSignal,beforeReserve?:(config:{apiKey:string;model:string},runtime:NewClientRuntime|null)=>Promise<Failure|null>):Promise<Failure|{ok:true;config:{apiKey:string;model:string};billing:BillingRequest}> {
   if(!isBudgetClient(id)&&!validNewClientId(id))return fail(400,"INVALID_REQUEST");
   if(signal.aborted)return fail(408,"REQUEST_ABORTED");
   try{return await withRuntimeLock(id,async(sql)=>{
@@ -75,6 +75,7 @@ export async function admitAdminAssistant(id:string,actor:string,mode:"json"|"st
       const [bound]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${id},${actor}::uuid,${runtime.project},${runtime.model},${fingerprint}) as allowed`;
       if(bound?.allowed!==true)return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     }
+    if(beforeReserve){const denied=await beforeReserve(config,runtime);if(denied)return denied;}
     if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     const start=await startAdminBillingRequest(id,actor,mode,config.model,runtime??undefined);
     if(!start.ok){const code=start.code;return fail(code==="BUDGET_UNCONFIGURED"||code==="BUDGET_EXCEEDED"?402:code==="BUDGET_UNRESOLVED"?409:503,code);}

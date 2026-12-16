@@ -201,7 +201,7 @@ function AdminConversation({
             <AlertDialogTitle>새 대화를 시작할까요?</AlertDialogTitle>
             <AlertDialogDescription>
               {locked
-                ? "현재 대화 내용과 작성 중인 메시지는 저장되지 않으며, 새 대화를 시작하면 사라집니다."
+                ? "현재 화면의 대화와 작성 중인 메시지가 사라집니다. 저장이 완료된 대화는 고객사 DB에 남지만 아직 다시 불러올 수 없습니다."
                 : "작성 중인 메시지는 저장되지 않으며, 새 대화를 시작하면 사라집니다."}
               {busy && " 진행 중인 답변도 중단됩니다."}
             </AlertDialogDescription>

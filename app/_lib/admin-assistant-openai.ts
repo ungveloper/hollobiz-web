@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { BillingOutcome, BillingRequest } from "@/app/_lib/admin-billing-ledger";
-import { admitAdminAssistant } from "@/app/_lib/admin-client-runtime-state";
+import { admitConversationTurn, persistAdminConversation, type ConversationRequest, type ConversationPersistence } from "@/app/_lib/admin-conversation-turn";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
 
@@ -17,7 +17,7 @@ const instructions = [
 
 type Usage = { inputTokens: number; outputTokens: number; totalTokens: number };
 type Failure = { ok: false; status: number; code: string };
-type Success = { ok: true; billingRequestId: string; text: string; model: string; usage: Usage | null; cost: ReturnType<typeof estimateOpenAIResponseCost> };
+type Success = { ok: true; billingRequestId: string; text: string; model: string; usage: Usage | null; cost: ReturnType<typeof estimateOpenAIResponseCost>; persistence: ConversationPersistence };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -65,10 +65,11 @@ export async function generateAdminAssistantReply(
   message: string,
   signal: AbortSignal,
   actorUserId: string,
+  conversation: ConversationRequest,
 ): Promise<Success | Failure> {
-  const start = await admitAdminAssistant(preferences.clientId, actorUserId, "json", signal);
+  const start = await admitConversationTurn(preferences.clientId, actorUserId, "json", signal, conversation);
   if (!start.ok) return start;
-  const {config,billing}=start;
+  const {config,billing,context}=start;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let provider: Record<string, unknown> | null = null;
   let outcome: BillingOutcome | null = null;
@@ -118,8 +119,9 @@ export async function generateAdminAssistantReply(
     const text = parts.join("\n");
     if (!text.trim()) return await billingFailure(billing, outcome, { ok: false, status: 502, code: "AI_EMPTY_RESPONSE" });
     if (!await billing.finish(outcome)) return BILLING_FINISH_FAILURE;
+    const persistence = await persistAdminConversation(context,message,text,billing.requestId,signal);
     return {
-      ok: true, billingRequestId: billing.requestId, text,
+      ok: true, billingRequestId: billing.requestId, text, persistence,
       model: typeof data.model === "string" ? data.model : config.model,
       usage: parseUsage(data.usage),
       cost: estimateOpenAIResponseCost(data.model, data.service_tier, data.usage),
@@ -166,10 +168,11 @@ export async function streamAdminAssistantReply(
   messages: AdminAssistantMessage[],
   signal: AbortSignal,
   actorUserId: string,
+  conversation: ConversationRequest,
 ): Promise<Failure | { ok: true; response: Response }> {
-  const start = await admitAdminAssistant(preferences.clientId, actorUserId, "stream", signal);
+  const start = await admitConversationTurn(preferences.clientId, actorUserId, "stream", signal, conversation);
   if (!start.ok) return start;
-  const {config,billing}=start;
+  const {config,billing,context}=start;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let provider: Record<string, unknown> | null = null;
   let outcome: BillingOutcome | null = null;
@@ -215,6 +218,8 @@ export async function streamAdminAssistantReply(
       async start(controller) {
         let textStarted = false;
         let hasText = false;
+        let savedText = "";
+        let oversizedText = false;
         let completed = false;
         let streamFailed = false;
         let buffer = "";
@@ -247,6 +252,10 @@ export async function streamAdminAssistantReply(
               textStarted = true;
             }
             if (event.delta.trim()) hasText = true;
+            if (!oversizedText) {
+              savedText += event.delta;
+              if (savedText.length > 65536) {oversizedText = true; savedText = "";}
+            }
             emit({ type: "text-delta", id: textId, delta: event.delta });
           } else if (event.type === "response.completed") {
             const result = record(event.response);
@@ -255,9 +264,11 @@ export async function streamAdminAssistantReply(
             if (result?.status !== "completed" || !hasText) throw new Error("Empty or incomplete response");
             if (!await billing.finish(outcome)) throw new Error("Billing finalization failed");
             closeText();
+            const persistence = await persistAdminConversation(context,messages[messages.length-1].text,savedText,billing.requestId,AbortSignal.any([signal,cancellation.signal]));
             emit({ type: "finish", finishReason: "stop", messageMetadata: {
               clientId: preferences.clientId,
               billingRequestId: billing.requestId,
+              persistence,
               model: typeof result.model === "string" ? result.model : config.model,
               usage: parseUsage(result.usage),
               cost: estimateOpenAIResponseCost(result.model, result.service_tier, result.usage),
