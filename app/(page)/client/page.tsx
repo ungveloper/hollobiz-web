@@ -1,3 +1,5 @@
+import ClientUserManagement from "@/app/_components/client-user-management";
+import { clientRoleLabel } from "@/app/_lib/client-user-registration";
 import AdminAuthLoading from "@/app/_components/admin-auth-loading";
 import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
 import { Badge } from "@/app/_shadcn/components/ui/badge";
@@ -30,7 +32,7 @@ async function ClientContent({ searchParams }: { searchParams: Promise<{error?: 
       <CardContent className="grid gap-4">
         {error && <Alert variant="destructive"><AlertDescription>{error === "AccessDenied" ? "등록된 활성 고객사 또는 접근 권한을 확인해 주세요." : "요청을 처리하지 못했습니다. 다시 시도해 주세요."}</AlertDescription></Alert>}
         {session ? <>
-          <ul className="grid gap-2">{session.memberships.map(m => <li key={m.clientId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><span className="min-w-0 break-words">{m.displayName}</span><Badge variant="secondary">{m.role === "owner" ? "대표 관리자" : "일반 관리자"}</Badge></li>)}</ul>
+          <ul className="grid gap-2">{session.memberships.map(m => <li key={m.clientId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><span className="min-w-0 break-words">{m.displayName}</span><Badge variant="secondary">{clientRoleLabel[m.role]}</Badge>{m.role === "owner" && <ClientUserManagement clientId={m.clientId} displayName={m.displayName} />}</li>)}</ul>
           <p className="text-sm text-muted-foreground">고객사 권한이 연결되었습니다. 업무 기능은 이후 단계에서 제공됩니다.</p>
           <form action={logout}><Button type="submit" variant="outline" className="w-full">로그아웃</Button></form>
         </> : <form action={login}><Button type="submit" variant="outline" disabled={!configured} className="w-full">Google로 로그인</Button></form>}
