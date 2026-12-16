@@ -6,8 +6,10 @@ import { runtimeFingerprint } from "@/app/_lib/new-client-binding";
 import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import { checkConversationWriter, makeConversationTurn, resolveConversationWriter, sameConversationWriter, saveCompletedConversation, type ConversationWriter, type ConversationTurn } from "@/app/_lib/client-conversation-writer";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
-import { LEARNING_STRUCTURE_INSTRUCTIONS, LEARNING_STRUCTURE_SCHEMA, parseLearningStructure, type LearningCatalog, type LearningStructure } from "@/app/_lib/learning-structure";
-import { readLearningCatalog, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import type { LearningCatalog } from "@/app/_lib/learning-structure";
+import type { ComparisonSnapshot } from "@/app/_lib/learning-comparison";
+import { LEARNING_COMPARISON_PLAN_INSTRUCTIONS, LEARNING_COMPARISON_PLAN_SCHEMA, parseComparedLearningPlan, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
+import { readLearningCatalog, readLearningComparisonSnapshot, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
 import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
 
@@ -43,30 +45,30 @@ function matches(ctx:Context,config:Config,runtime:NewClientRuntime|null) {
 const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
 // Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.
 // A denial or failed classification leaves the completed answer eligible for unclassified storage.
-type Classification = {intent:StoredConversationIntent;draft?:{plan:LearningStructure;billingId:string;reader:KnowledgeReader}};
+type Classification = {intent:StoredConversationIntent;draft?:{plan:ComparedLearningPlan;billingId:string;reader:KnowledgeReader;snapshot:ComparisonSnapshot;catalog:LearningCatalog}};
 async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Classification> {
   const unclassified:Classification={intent:"unclassified"};
   if(signal.aborted)return unclassified;
-  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined;
+  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:ComparisonSnapshot|undefined;
   const start=await admitAdminAssistant(ctx.id,ctx.actor,"json",signal,async(config,runtime)=>{
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     const candidate=resolveKnowledgeReader(ctx.id);
     if(!candidate||candidate.id!==ctx.writer.id||candidate.project!==ctx.writer.project||candidate.host!==ctx.writer.host||candidate.ca!==ctx.writer.ca)return fail(503,"KNOWLEDGE_UNAVAILABLE");
     // This internal root-only classification uses owner-visible approved metadata, not a browser-selected role.
-    try{catalog=await readLearningCatalog(candidate,"owner");reader=candidate;}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    try{catalog=await readLearningCatalog(candidate,"owner");snapshot=await readLearningComparisonSnapshot(candidate);reader=candidate;}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     return null;
   });
   if(!start.ok)return unclassified;
-  if(!catalog||!reader){await start.billing.finish({status:"failed",reason:"CLASSIFIER_CATALOG_MISSING"});return unclassified;}
+  if(!catalog||!reader||!snapshot){await start.billing.finish({status:"failed",reason:"CLASSIFIER_CATALOG_MISSING"});return unclassified;}
   let outcome:BillingOutcome={status:"unknown",reason:"CLASSIFIER_RESULT_UNKNOWN"};
-  let plan:LearningStructure|null=null;
+  let plan:ComparedLearningPlan|null=null;
   const timeout=AbortSignal.timeout(15000);
   try{
     if(signal.aborted){outcome={status:"cancelled",reason:"REQUEST_ABORTED"};}
     else{
-      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_STRUCTURE_INSTRUCTIONS,input:JSON.stringify({message:input,catalog}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_access",strict:true,schema:LEARNING_STRUCTURE_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
+      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_COMPARISON_PLAN_INSTRUCTIONS,input:JSON.stringify({message:input,catalog,approved_entries:snapshot.entries}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_comparison",strict:true,schema:LEARNING_COMPARISON_PLAN_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
       if(!r.ok){await r.body?.cancel().catch(()=>undefined);outcome={status:"failed",reason:"CLASSIFIER_HTTP_ERROR"};}
       else{
         const data=record(await r.json());
@@ -74,13 +76,13 @@ async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Cla
         if(data?.status==="completed"&&Array.isArray(data.output)){
           const parts:string[]=[];let refusal=false;
           for(const item of data.output){const m=record(item);if(m?.type!=="message"||m.role!=="assistant"||!Array.isArray(m.content))continue;for(const part of m.content){const p=record(part);if(p?.type==="refusal")refusal=true;else if(p?.type==="output_text"&&typeof p.text==="string")parts.push(p.text);}}
-          if(!refusal&&parts.length===1)plan=parseLearningStructure(parts[0],catalog,input);
+          if(!refusal&&parts.length===1)plan=parseComparedLearningPlan(parts[0],catalog,input,snapshot);
         }
       }
     }
   }catch{outcome={status:signal.aborted?"cancelled":"unknown",reason:signal.aborted?"REQUEST_ABORTED":timeout.aborted?"CLASSIFIER_TIMEOUT":"CLASSIFIER_RESULT_UNKNOWN"};}
   if(!await start.billing.finish(outcome)||outcome.status!=="completed"||!plan)return unclassified;
-  return {intent:plan.intent,...(plan.proposals.length?{draft:{plan,billingId:start.billing.requestId,reader}}:{})};
+  return {intent:plan.intent,...(plan.proposals.length?{draft:{plan,billingId:start.billing.requestId,reader,snapshot,catalog}}:{})};
 }
 export type ConversationPersistence = {status:"saved";intent:StoredConversationIntent;conversationToken:string}|{status:"not_saved";intent:StoredConversationIntent};
 // Only after the answer's terminal billing commit. Never throw into provider retry/error handling.
