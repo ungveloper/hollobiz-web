@@ -22,12 +22,13 @@ import {
   LayoutGrid,
   LogOut,
   SquarePen,
+  Users,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef } from "react";
 
-const menuIcons = { chat: SquarePen, grid: LayoutGrid };
+const menuIcons = { chat: SquarePen, grid: LayoutGrid, users: Users };
 
 type SidebarItem = {
   id: string;

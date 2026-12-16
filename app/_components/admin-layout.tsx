@@ -70,6 +70,13 @@ export default function AdminLayout({
                     icon: "grid",
                     active: true,
                   },
+                  {
+                    id: "administrators",
+                    title: "관리자 관리",
+                    href: "/admin/administrators",
+                    icon: "users",
+                    active: true,
+                  },
                 ],
               },
             ]}
