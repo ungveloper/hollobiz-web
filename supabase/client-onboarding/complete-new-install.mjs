@@ -1,0 +1,41 @@
+import { readFileSync } from 'node:fs';
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+export const newInspectorSuffix = '_install_inspect'; // <=63 bytes even for 46-byte client IDs.
+export function validateNewId(id) {
+  if (typeof id !== 'string' || !/^[a-z][a-z0-9_]{0,45}$/.test(id) || id !== id.trim() || id.startsWith('pg_') || ['hollobiz','cheongmaek'].includes(id)) throw Error('Invalid or existing customer ID');
+  return id;
+}
+function once(s, old, next) {
+  if (s.split(old).length !== 2) throw Error('Installation template changed; review required');
+  return s.replace(old,next);
+}
+function body(s) {
+  const start = 'set local search_path=pg_catalog,pg_temp;\n';
+  if(s.split(start).length!==2 || s.split('\ncommit;\n').length!==2) throw Error('Unexpected SQL wrapper');
+  return s.split(start)[1].split('\ncommit;\n')[0]+'\n';
+}
+export function completeNewInstall(base,id,knowledgeHash) {
+  validateNewId(id);
+  if(!/^[a-f0-9]{64}$/.test(knowledgeHash)) throw Error('Invalid knowledge checksum');
+  let budget=body(read('./billing-v2/02-budget-management.sql'));
+  budget=once(budget,"if c not in ('hollobiz','cheongmaek') or not exists",'if not exists');
+  budget=once(budget,'rolname=w and rolcanlogin and not','rolname=w and not rolcanlogin and not');
+  budget=once(budget," execute format('alter role %I login password %L',m,'__SCRAM_VERIFIER__');\n",'');
+  budget=once(budget,"ai_billing.set_monthly_budget('foreign',m", "ai_billing.set_monthly_budget(c||'_other',m");
+  let inspect=body(read('./knowledge-v1/02-inspect-installation.sql'));
+  inspect=once(inspect,"if c not in ('hollobiz','cheongmaek') or not exists",'if not exists');
+  if(!inspect.includes(knowledgeHash))throw Error('Inspector checksum mismatch');
+  inspect=inspect.replaceAll('_install_inspector',newInspectorSuffix);
+  const roles=['_billing_writer','_billing_executor','_budget_manager','_budget_executor',newInspectorSuffix].map(x=>`'${id}${x}'`).join(',');
+  const final=`do $$\nbegin
+ if (select count(*) from pg_roles where rolname in (${roles}) and not (rolcanlogin or rolsuper or rolcreatedb or rolcreaterole or rolinherit or rolreplication or rolbypassrls))<>5
+ or exists(select 1 from pg_auth_members m join pg_roles r on r.oid=m.member where r.rolname in (${roles}))
+ or exists(select 1 from ai_billing.requests) or exists(select 1 from ai_billing.monthly_budgets) or exists(select 1 from ai_billing.budget_change_events)
+ or ai_billing.inspect_installation_v1() is distinct from '{"identity":true,"tables":true,"isolated":true}'::jsonb
+ then raise exception 'STOP: fresh installation postcondition'; end if;
+end; $$;\ncommit;\nselect '${id}' as client_id,'STEP 04-02B-2B NEW INSTALL SQL PASS' as result,3 as billing_tables,15 as knowledge_tables,0 as request_count,'NOLOGIN' as writer_state,'NOLOGIN' as manager_state;\n`;
+  if(base.split('\ncommit;\n').length!==2)throw Error('Unexpected base SQL wrapper');
+  const sql=base.split('\ncommit;\n')[0]+'\n'+(budget+inspect).replaceAll('__CLIENT_ID__',id)+final;
+  if(/__CLIENT_ID__|__SCRAM_VERIFIER__|__KNOWLEDGE_HASH__/.test(sql)||/^commit;/gm.test(sql.slice(0,sql.lastIndexOf('\ncommit;\n'))))throw Error('Unexpected SQL placeholder or transaction');
+  return sql.replace('-- HOLLOBIZ STEP 04-02A | NEW |','-- HOLLOBIZ STEP 04-02B-2B | NEW |');
+}

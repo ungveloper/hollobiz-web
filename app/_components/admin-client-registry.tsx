@@ -175,7 +175,7 @@ export default function AdminClientRegistry() {
           <Card>
             <CardHeader>
               <CardTitle>{script.id} · 신규 프로젝트 전용 SQL</CardTitle>
-              <CardDescription>기존 프로젝트에 실행하지 마세요. 실행해도 고객사가 자동 활성화되지 않습니다.</CardDescription>
+              <CardDescription>비용·예산·학습 DB와 설치 검사 함수를 한 번에 설치합니다. 기존 프로젝트에는 실행하지 마세요. 연결 자격증명은 서버에서 별도로 설정하며 자동 활성화되지 않습니다.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <Button type="button" variant="outline" onClick={() => void copy()}>전체 SQL 복사</Button>

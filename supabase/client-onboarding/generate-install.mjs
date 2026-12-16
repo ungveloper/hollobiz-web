@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { completeNewInstall } from './complete-new-install.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const platform = read('../platform-v1/01-platform.sql');
@@ -72,7 +73,8 @@ export function generateExisting(id) {
 export function generateNew(id) {
  newId(id);
  const pre=block(guard("to_regnamespace('platform') is not null or to_regnamespace('ai_knowledge') is not null or to_regnamespace('ai_billing') is not null or to_regclass('app_private.signup_allowlist') is not null or to_regclass('public.admin_assistant_preferences') is not null or exists(select 1 from pg_roles where rolname ~ '_(billing_writer|billing_executor)$')",'not a fresh customer project; do not overwrite'));
- return header('NEW',id)+begin+pre+marker(billing,id)+'\n'+marker(knowledge,id)+'\n'+privateAcl('ai_knowledge',15,id)+knowledgeChecks(id)+block(guard('exists(select 1 from ai_billing.requests) or exists(select 1 from ai_billing.monthly_budgets)','unexpected billing seed rows'))+end+`select '${id}' as client_id,'STEP 04-02A NEW SQL PASS' as result,2 as billing_tables,15 as knowledge_tables,0 as request_count,'NOLOGIN' as writer_state;\n`;
+ const base=header('NEW',id)+begin+pre+marker(billing,id)+'\n'+marker(knowledge,id)+'\n'+privateAcl('ai_knowledge',15,id)+knowledgeChecks(id)+block(guard('exists(select 1 from ai_billing.requests) or exists(select 1 from ai_billing.monthly_budgets)','unexpected billing seed rows'))+end+`select '${id}' as client_id,'STEP 04-02A NEW SQL PASS' as result,2 as billing_tables,15 as knowledge_tables,0 as request_count,'NOLOGIN' as writer_state;\n`;
+ return completeNewInstall(base,id,checksums.knowledge);
 }
 export function generateRegistration(id,name) {
  newId(id); const label=displayName(name);
