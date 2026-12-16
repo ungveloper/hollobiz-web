@@ -57,7 +57,7 @@ export function useAdminAssistantChat() {
           const metadata = message.metadata;
           if (!metadata || typeof metadata !== "object" || !("clientId" in metadata) || metadata.clientId !== body?.clientId) continue;
           const p = persistenceOf(metadata);
-          if (p?.status === "saved" && "conversationToken" in p && typeof p.conversationToken === "string") {token=p.conversationToken;break;}
+          if ((p?.status === "saved" || p?.status === "review_required") && "conversationToken" in p && typeof p.conversationToken === "string") {token=p.conversationToken;break;}
         }
         return {body: {
           ...(token ? {conversationToken:token} : {}),
@@ -79,6 +79,7 @@ export function useAdminAssistantChat() {
     onFinish: ({message}) => {
       const p=persistenceOf(message.metadata);
       if(p?.status === "not_saved") toast.add({type:"error",title:"답변은 완료되었지만 대화 저장을 확인하지 못했습니다.",description:"같은 답변을 다시 요청하지 말고 연결 상태를 확인해 주세요."});
+      if(p?.status === "review_required") toast.add({type:"warning",title:"학습 정보에 관리자 검토가 필요합니다.",description:"대화와 검토 요청은 저장되었지만 승인된 정보에는 반영되지 않았습니다."});
     },
     onError: (error) => {
       toast.add({

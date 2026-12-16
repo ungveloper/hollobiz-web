@@ -17,7 +17,7 @@ function fixture(stagedCode='SAVED'){
  const calls=[];
  const sql=async(strings,...values)=>{
   const query=strings.join('?');calls.push(query);
-  if(query.includes('record_learning_draft_v4(')&&query.startsWith('select ai_knowledge.')){
+  if(query.includes('record_learning_draft_v5(')&&query.startsWith('select ai_knowledge.')){
    assert.equal(values.length,9);
    // PostgreSQL type inference must treat the string parameters as TEXT before JSONB parsing.
    assert.equal(strings.slice(-3).every(s=>s.startsWith('::text::jsonb')),true);
@@ -45,4 +45,7 @@ function fixture(stagedCode='SAVED'){
  return {calls,save};
 }
 for(const code of ['SAVED','ALREADY_SAVED'])test('writer preserves JSON shapes and commits '+code,async()=>{const {save,calls}=fixture(code);assert.equal(await save(),true);assert.ok(calls.includes('begin isolation level read committed'));assert.ok(calls.includes('commit'));assert.ok(!calls.includes('rollback'));});
-test('writer rolls back rejected draft without retry',async()=>{const {save,calls}=fixture('PENDING_REVIEW_REQUIRED');await assert.rejects(save(),/LEARNING_DRAFT_WRITE_FAILED/);assert.ok(calls.includes('rollback'));assert.ok(!calls.includes('commit'));assert.equal(calls.filter(q=>q.startsWith('select ai_knowledge.record_learning_draft_v4')).length,1);});
+test('writer rolls back rejected draft without retry',async()=>{const {save,calls}=fixture('STALE_COMPARISON');await assert.rejects(save(),/LEARNING_DRAFT_WRITE_FAILED/);assert.ok(calls.includes('rollback'));assert.ok(!calls.includes('commit'));assert.equal(calls.filter(q=>q.startsWith('select ai_knowledge.record_learning_draft_v5')).length,1);});
+
+test('writer commits private conflict review and reports distinct outcome',async()=>{const {save,calls}=fixture('REVIEW_REQUIRED');assert.equal(await save(),'REVIEW_REQUIRED');assert.ok(calls.includes('commit'));assert.ok(!calls.includes('rollback'));assert.equal(calls.filter(q=>q.startsWith('select ai_knowledge.record_learning_draft_v5')).length,1);});
+test('writer fails closed on replay conflict without duplicate attempt',async()=>{const {save,calls}=fixture('CONFLICT');await assert.rejects(save(),/LEARNING_DRAFT_WRITE_FAILED/);assert.ok(calls.includes('rollback'));assert.ok(!calls.includes('commit'));assert.equal(calls.filter(q=>q.startsWith('select ai_knowledge.record_learning_draft_v5')).length,1);});

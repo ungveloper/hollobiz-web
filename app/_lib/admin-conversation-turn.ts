@@ -85,7 +85,7 @@ async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Cla
   if(!await start.billing.finish(outcome)||outcome.status!=="completed"||!plan)return unclassified;
   return {intent:plan.intent,...(plan.proposals.length?{draft:{plan,billingId:start.billing.requestId,reader,snapshot,catalog}}:{})};
 }
-export type ConversationPersistence = {status:"saved";intent:StoredConversationIntent;conversationToken:string}|{status:"not_saved";intent:StoredConversationIntent};
+export type ConversationPersistence = {status:"saved"|"review_required";intent:StoredConversationIntent;conversationToken:string}|{status:"not_saved";intent:StoredConversationIntent};
 // Only after the answer's terminal billing commit. Never throw into provider retry/error handling.
 export async function persistAdminConversation(ctx:Context,input:string,output:string,billingId:string,signal:AbortSignal):Promise<ConversationPersistence> {
   let intent:StoredConversationIntent="unclassified";
@@ -105,8 +105,8 @@ export async function persistAdminConversation(ctx:Context,input:string,output:s
       if(runtime){const [row]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${ctx.id},${ctx.actor}::uuid,${runtime.project},${runtime.model},${ctx.fingerprint}) as allowed`;if(row?.allowed!==true)return notSaved();}
       if(signal.aborted||!await ctx.request.verifyRoot())return notSaved();
       if(classified.draft&&!sameConversationWriter(classified.draft.reader,resolveKnowledgeReader(ctx.id)))return notSaved();
-      await saveCompletedConversation(ctx.writer,ctx.actor,ctx.turn,input,output,intent,billingId,classified.draft);
-      return {status:"saved",intent,conversationToken:ctx.turn.token};
+      const saved=await saveCompletedConversation(ctx.writer,ctx.actor,ctx.turn,input,output,intent,billingId,classified.draft);
+      return {status:saved==="REVIEW_REQUIRED"?"review_required":"saved",intent,conversationToken:ctx.turn.token};
     });
   }catch{return notSaved();}
 }
