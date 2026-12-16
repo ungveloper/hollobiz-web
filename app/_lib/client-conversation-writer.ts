@@ -3,6 +3,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import postgres from "postgres";
 import { resolveTenantKnowledgeCredential, validKnowledgeCursor } from "@/app/_lib/client-knowledge-reader";
+import type { LearningStructure } from "@/app/_lib/learning-structure";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
 
 export function resolveConversationWriter(id: unknown, env: NodeJS.ProcessEnv = process.env) {
@@ -48,7 +49,7 @@ async function withWriter<T>(config:ConversationWriter,work:(sql:Awaited<ReturnT
           and not exists(select 1 from pg_namespace n where n.nspname in ('ai_billing','platform') and has_schema_privilege(current_user,n.oid,'USAGE,CREATE'))
           and not has_schema_privilege(current_user,'ai_knowledge','CREATE')
           and not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ai_knowledge' and c.relkind='r' and (not c.relrowsecurity or has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-          and (select count(*) from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.record_completed_turn_v1(text,uuid,uuid,uuid,uuid,text,text,text,uuid)'),to_regprocedure('ai_knowledge.conversation_writer_identity_v1()')) and p.prosecdef and r.rolname=${executor} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE')))=2 as allowed`;
+          and (select count(*) from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.record_completed_turn_v1(text,uuid,uuid,uuid,uuid,text,text,text,uuid)'),to_regprocedure('ai_knowledge.conversation_writer_identity_v1()'),to_regprocedure('ai_knowledge.record_learning_draft_v1(text,uuid,uuid,uuid,uuid,uuid,jsonb)')) and p.prosecdef and r.rolname=${executor} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE')))=3 as allowed`;
         if(check?.allowed!==true)throw Error("CONVERSATION_ROLE_INVALID");
         const [identity]=await sql<{client_id:string|null}[]>`select ai_knowledge.conversation_writer_identity_v1() as client_id`;
         if(identity?.client_id!==config.id)throw Error("CONVERSATION_IDENTITY_INVALID");
@@ -60,11 +61,16 @@ async function withWriter<T>(config:ConversationWriter,work:(sql:Awaited<ReturnT
   }finally{clearTimeout(deadline);await db.end({timeout:0}).catch(()=>undefined);}
 }
 export async function checkConversationWriter(config:ConversationWriter){await withWriter(config,async()=>true,true);}
-export async function saveCompletedConversation(config:ConversationWriter,actor:string,turn:ConversationTurn,input:string,output:string,intent:StoredConversationIntent,billingId:string) {
+export async function saveCompletedConversation(config:ConversationWriter,actor:string,turn:ConversationTurn,input:string,output:string,intent:StoredConversationIntent,billingId:string,draft?:{plan:LearningStructure;billingId:string}) {
   if(!validKnowledgeCursor(actor)||!validKnowledgeCursor(turn.conversationId)||!validKnowledgeCursor(turn.userId)||!validKnowledgeCursor(turn.assistantId)||!validKnowledgeCursor(billingId)||!input.trim()||input.length>4000||Buffer.byteLength(input)>16000||!output.trim()||Buffer.byteLength(output)>65536)throw Error("CONVERSATION_INPUT_INVALID");
+  if(draft&&(!validKnowledgeCursor(draft.billingId)||draft.billingId===billingId||draft.plan.intent!==intent||!(intent==="learning"||intent==="mixed")||draft.plan.proposals.length<1||draft.plan.proposals.length>8||Buffer.byteLength(JSON.stringify(draft.plan))>65536))throw Error("LEARNING_DRAFT_INVALID");
   return await withWriter(config,async sql=>{
     const rows=await sql<{code:string}[]>`select ai_knowledge.record_completed_turn_v1(${config.id},${actor}::uuid,${turn.conversationId}::uuid,${turn.userId}::uuid,${turn.assistantId}::uuid,${input},${output},${intent},${billingId}::uuid) as code`;
     if(rows.length!==1||! ["SAVED","ALREADY_SAVED"].includes(rows[0].code))throw Error("CONVERSATION_WRITE_FAILED");
+    if(draft){
+      const staged=await sql<{code:string}[]>`select ai_knowledge.record_learning_draft_v1(${config.id},${actor}::uuid,${turn.conversationId}::uuid,${turn.userId}::uuid,${billingId}::uuid,${draft.billingId}::uuid,${JSON.stringify(draft.plan)}::jsonb) as code`;
+      if(staged.length!==1||!["SAVED","ALREADY_SAVED"].includes(staged[0].code))throw Error("LEARNING_DRAFT_WRITE_FAILED");
+    }
     return true;
   },false);
 }
