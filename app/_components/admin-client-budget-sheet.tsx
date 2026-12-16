@@ -11,6 +11,7 @@ import { Input } from "@/app/_shadcn/components/ui/input";
 import { Label } from "@/app/_shadcn/components/ui/label";
 import { Badge } from "@/app/_shadcn/components/ui/badge";
 import { Spinner } from "@/app/_shadcn/components/ui/spinner";
+import { validNewClientId } from "@/app/_lib/client-registry-validation";
 import { isBudgetClient, parseBudgetUsd, type BudgetAction } from "@/app/_lib/client-budget-input";
 import { approximateKrw } from "@/app/_lib/client-krw-display";
 import type { UsdKrwRate } from "@/app/_lib/admin-exchange-rate";
@@ -29,7 +30,7 @@ async function request(input:BudgetAction):Promise<Result> {
 }
 const format = (value:string|null) => value===null ? "—" : `$${value}`;
 type Verification = InstallationVerification;
-async function connectionRequest(body:{action:"rate"}|{action:"verify";clientId:AdminClientId}) {
+async function connectionRequest(body:{action:"rate"}|{action:"verify";clientId:string}) {
   const r=await fetch("/api/admin/client-connection",{method:"POST",cache:"no-store",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json();if(!r.ok||j?.ok!==true)throw Error("연결 정보를 확인하지 못했습니다.");return j;
 }
@@ -124,6 +125,25 @@ function BudgetPanel({id,dirty,onDirty,busy,onBusy,children,close,closeConfirmat
     </SheetFooter>
   </>
 }
+function NewConnectionPanel({client,busy,onBusy,onVerified}:{client:Client;busy:boolean;onBusy:(v:boolean)=>void;onVerified:()=>Promise<void>}) {
+  const [checking,setChecking]=useState(false),[error,setError]=useState(false);
+  const [verification,setVerification]=useState<Verification|null>(client.last_check??null);
+  async function verify(){
+    if(busy||checking)return;
+    setChecking(true);setError(false);onBusy(true);
+    try{const r=await connectionRequest({action:"verify",clientId:client.id});if(r.verification?.clientId!==client.id||r.synchronized!==true)throw Error();setVerification(r.verification);await onVerified();}
+    catch{setError(true)}finally{setChecking(false);onBusy(false)}
+  }
+  return <section aria-busy={checking} className="grid min-w-0 gap-3">
+    <div className="grid gap-0.5"><h3 className="font-medium text-foreground">신규 고객사 연결</h3><p className="text-sm text-muted-foreground">신규 프로젝트 설치 SQL 및 서버 환경변수 설정을 완료한 후 연결을 검사해 주세요. 자격증명은 화면에 표시하지 않습니다.</p></div>
+    <div className="flex items-center justify-between gap-2"><span className="font-medium">실제 연결 검사</span><Button type="button" variant="outline" disabled={busy||checking} onClick={()=>void verify()}>{checking&&<Spinner/>}연결 검증</Button></div>
+    <span role="status" className="sr-only">{checking?"연결을 검사하는 중입니다.":""}</span>
+    {error&&<Alert variant="destructive"><AlertDescription>검사 또는 중앙 저장 결과를 확인하지 못했습니다. 목록을 다시 조회해 주세요.</AlertDescription></Alert>}
+    {([["서버 설정",verification?.supabaseConfigured],["비용 DB 및 제한 권한",verification?.billing],["학습 DB 및 고객사 격리",verification?.knowledge],["예산 관리 전용 연결",verification?.budgetManager],["OpenAI 모델 조회 권한",verification?.model]] as const).map(([label,ok])=><div key={label} className="flex items-center justify-between gap-2"><span>{label}</span>{checking?<AdminDataSkeleton className="h-5 w-16 rounded-4xl"/>:<Badge variant={ok===true?"default":ok===false?"destructive":"outline"}>{ok===true?"검증 완료":ok===false?"검증 실패":"확인 전"}</Badge>}</div>)}
+    {checking?<AdminDataSkeleton className="h-4 w-52 max-w-full"/>:verification&&<p className="text-xs text-muted-foreground">검사 시각: {new Date(verification.checkedAt).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"})} (한국 시간)</p>}
+    <p className="text-xs text-muted-foreground">검사 결과만 중앙 DB에 기록합니다. 고객사 활성화, 예산 변경 및 AI 답변 생성은 실행하지 않습니다.</p>
+  </section>;
+}
 export default function AdminClientBudgetSheet({client,onClose,onVerified}:{client:Client;onClose:()=>void;onVerified:()=>Promise<void>}) {
   const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[confirmClose,setConfirmClose]=useState(false);
   const supported=isBudgetClient(client.id)&&["provisioning","active"].includes(client.status);
@@ -138,7 +158,8 @@ export default function AdminClientBudgetSheet({client,onClose,onVerified}:{clie
       {supported&&isBudgetClient(client.id)?<BudgetPanel id={client.id} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy} close={close} closeConfirmation={confirmation} lastCheck={client.last_check??null} onVerified={onVerified}>{installation}</BudgetPanel>:<>
         <div className="grid min-h-0 flex-1 auto-rows-min gap-6 overflow-y-auto overscroll-contain px-4">
           {installation}
-          <Alert><AlertDescription>현재 고객사는 연결 검증 및 활성화 준비 단계입니다. 예산 관리와 AI 연결은 아직 허용되지 않습니다.</AlertDescription></Alert>
+          {validNewClientId(client.id)&&["draft","provisioning","active"].includes(client.status)&&<><Separator/><NewConnectionPanel client={client} busy={busy} onBusy={setBusy} onVerified={onVerified}/></>}
+          <Alert><AlertDescription>신규 고객사의 예산 관리와 AI 실행은 아직 허용되지 않습니다.</AlertDescription></Alert>
         </div>
         <SheetFooter className="shrink-0"><Button variant="outline" size="sm" type="button" disabled={busy} onClick={close}>닫기</Button></SheetFooter>
       </>}

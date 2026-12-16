@@ -1,11 +1,11 @@
 import "server-only";
 import { createInstallationSyncConnection } from "@/app/_lib/client-install-sync-connection";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
-import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
+import { validNewClientId } from "@/app/_lib/client-registry-validation";
 import type { InstallationVerification } from "@/app/_lib/client-installation-status";
 
-export async function recordInstallationVerification(id:AdminClientId, actor:string, v:InstallationVerification) {
-  if(!isBudgetClient(id)||v.clientId!==id||!actor||!Number.isFinite(Date.parse(v.checkedAt))||
+export async function recordInstallationVerification(id:string, actor:string, v:InstallationVerification) {
+  if((!isBudgetClient(id)&&!validNewClientId(id))||v.clientId!==id||!actor||!Number.isFinite(Date.parse(v.checkedAt))||
     [v.billing,v.knowledge,v.budgetManager,v.model,v.supabaseConfigured].some(x=>typeof x!=="boolean")||(!v.billing&&v.knowledge)) return "SYNC_FAILED";
   try {
     const db=createInstallationSyncConnection();

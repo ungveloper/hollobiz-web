@@ -1,5 +1,6 @@
 import { createAdminSupabaseClient, getAdminSession } from "@/app/_lib/admin-supabase-auth";
 import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
+import { validNewClientId } from "@/app/_lib/client-registry-validation";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
 import { getUsdKrwRate } from "@/app/_lib/admin-exchange-rate";
 import { recordInstallationVerification } from "@/app/_lib/admin-installation-sync";
@@ -21,15 +22,16 @@ export async function POST(request:Request){
     const body=await readBody(request);if(!body||typeof body!=="object"||Array.isArray(body))return fail(400,"INVALID_REQUEST");
     const input=body as Record<string,unknown>,keys=Object.keys(input);
     const rate=input.action==="rate"&&keys.length===1;
-    const verify=input.action==="verify"&&keys.length===2&&isBudgetClient(input.clientId);
+    const verify=input.action==="verify"&&keys.length===2&&(isBudgetClient(input.clientId)||validNewClientId(input.clientId));
     if(!rate&&!verify)return fail(400,"INVALID_REQUEST");
     const {data,error}=await auth.rpc("hollobiz_client_registry_v1",{p_action:"list",p_client_id:null,p_display_name:null});
     if(error||!data||typeof data!=="object")return fail(503,"REGISTRY_UNAVAILABLE");
     if(data.ok!==true)return fail(403,"UNAUTHORIZED");
     if(!Array.isArray(data.clients))return fail(503,"REGISTRY_UNAVAILABLE");
     if(rate)return Response.json({ok:true,rate:await getUsdKrwRate()},{headers});
-    const id=input.clientId;if(!isBudgetClient(id))return fail(400,"INVALID_REQUEST");
-    if(!data.clients.some((c:{id?:string;status?:string})=>c.id===id&&["provisioning","active"].includes(c.status??"")))return fail(409,"CLIENT_NOT_READY");
+    const id=input.clientId;if(!isBudgetClient(id)&&!validNewClientId(id))return fail(400,"INVALID_REQUEST");
+    const statuses=isBudgetClient(id)?["provisioning","active"]:["draft","provisioning","active"];
+    if(!data.clients.some((c:{id?:string;status?:string})=>c.id===id&&statuses.includes(c.status??"")))return fail(409,"CLIENT_NOT_READY");
     const verification=await verifyClientInstallation(id,session.user.id);
     const currentSession=await getAdminSession(auth);
     if(!currentSession||currentSession.user.id!==session.user.id)return fail(401,"UNAUTHORIZED");
