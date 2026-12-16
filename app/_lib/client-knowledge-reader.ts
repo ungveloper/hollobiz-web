@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import postgres from "postgres";
 import { parseLearningCatalog } from "@/app/_lib/learning-structure";
+import { makeComparisonSnapshot, MAX_COMPARISON_ENTRIES } from "@/app/_lib/learning-comparison";
 import type { ClientMembership } from "@/app/_lib/client-auth-access";
 
 export const validKnowledgeClientId = (v: unknown): v is string => typeof v === "string" && /^[a-z][a-z0-9_]{0,45}$/.test(v) && v === v.trim() && !v.startsWith("pg_");
@@ -106,5 +107,18 @@ export async function readLearningCatalog(config:KnowledgeReader,role:ClientMemb
     const rows=await sql<{catalog:unknown}[]>`select ai_knowledge.read_learning_catalog_v1(${config.id},${role}) as catalog`;
     if(rows.length!==1)throw Error("LEARNING_CATALOG_INVALID");
     return parseLearningCatalog(rows[0].catalog);
+  });
+}
+
+// Internal comparison foundation only. Future caller must hold the central runtime lock,
+// revalidate platform-root identity and bind this reader to the selected tenant runtime.
+// No browser-selected role, no fallback, no paging across inconsistent snapshots.
+export async function readLearningComparisonSnapshot(config:KnowledgeReader) {
+  return withKnowledgeReader(config,async sql=>{
+    const [check]=await sql<{allowed:boolean}[]>`select exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)') and p.prosecdef and r.rolname=${config.id+"_knowledge_exec"} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE'))) as allowed`;
+    if(check?.allowed!==true)throw Error("LEARNING_COMPARISON_ROLE_INVALID");
+    // One query and one lookahead row; 50 means the comparison limit was exceeded.
+    const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${null}::uuid,${MAX_COMPARISON_ENTRIES+1}) order by entry_id`;
+    return makeComparisonSnapshot(parseApprovedKnowledge(rows,null,MAX_COMPARISON_ENTRIES+1));
   });
 }
