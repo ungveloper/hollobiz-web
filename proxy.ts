@@ -3,19 +3,22 @@ import {
   SUPABASE_AUTH_COOKIE,
   supabaseAuthCookieOptions,
 } from "@/app/_lib/supabase-auth-config";
+import { CLIENT_AUTH_COOKIE, clientAuthCookieOptions } from "@/app/_lib/client-auth-config";
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
   const config = getSupabaseAuthConfig();
+  const customerPath = request.nextUrl.pathname === "/client" || request.nextUrl.pathname.startsWith("/client/");
+  const cookieName = customerPath ? CLIENT_AUTH_COOKIE : SUPABASE_AUTH_COOKIE;
   const hasSessionCookie = request.cookies.getAll().some(({ name }) =>
-    name === SUPABASE_AUTH_COOKIE || name.startsWith(`${SUPABASE_AUTH_COOKIE}.`),
+    name === cookieName || name.startsWith(`${cookieName}.`),
   );
 
   if (config && hasSessionCookie) {
     const supabase = createServerClient(config.url, config.key, {
-      cookieOptions: supabaseAuthCookieOptions(config.origin),
+      cookieOptions: customerPath ? clientAuthCookieOptions(config.origin) : supabaseAuthCookieOptions(config.origin),
       cookies: {
         getAll() {
           return request.cookies.getAll();
@@ -29,7 +32,7 @@ export async function proxy(request: NextRequest) {
         },
       },
     });
-    // Refresh only; actual authorization is checked in getAdminSession().
+    // Refresh only; actual authorization is checked independently in getAdminSession() or getClientAccess().
     await supabase.auth.getClaims();
   }
 
@@ -38,5 +41,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin/:path*", "/api/auth/session"],
+  matcher: ["/admin/:path*", "/api/auth/session", "/client/:path*"],
 };
