@@ -25,6 +25,6 @@ export async function readAdminAssistantPreferences(client: AdminSupabaseClient,
   const preferences = parseAdminAssistantPreferences({
     clientId: data.client_id,
     minimumRole: data.minimum_role,
-  });
+  }, true);
   return { preferences: preferences ?? DEFAULT_ADMIN_ASSISTANT_PREFERENCES, available: preferences !== null };
 }

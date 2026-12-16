@@ -1,3 +1,4 @@
+import { readAssistantClientOptions } from "@/app/_lib/admin-assistant-client-options";
 import { AdminLearningContent } from "@/app/_components/admin-layout";
 import {
   createAdminSupabaseClient,
@@ -38,7 +39,7 @@ async function AdminContent({
   const session = supabase ? await getAdminSession(supabase) : null;
 
   if (session?.user && supabase) {
-    const { preferences, available } = await readAdminAssistantPreferences(supabase, session.user.id);
+    const [{ preferences, available },clientOptions] = await Promise.all([readAdminAssistantPreferences(supabase, session.user.id),readAssistantClientOptions(supabase)]);
     return (
       <>
         {error === "SignOut" && (
@@ -51,7 +52,7 @@ async function AdminContent({
             저장된 채팅 설정을 불러오지 못했습니다.
           </p>
         )}
-        <AdminLearningContent initialPreferences={preferences} />
+        <AdminLearningContent initialPreferences={available?preferences:{...preferences,clientId:""}} clientOptions={clientOptions??[]} />
       </>
     );
   }

@@ -10,6 +10,8 @@ const errorMessages: Readonly<Record<string, string>> = {
   BUDGET_EXCEEDED: "해당 고객사의 사용 가능한 AI 예산이 부족합니다.",
   BUDGET_UNRESOLVED: "정산되지 않은 AI 비용이 있어 요청을 진행할 수 없습니다.",
   BUDGET_MODEL_UNSUPPORTED: "선택된 AI 모델의 비용 설정을 확인해 주세요.",
+  CLIENT_NOT_READY: "해당 고객사가 활성화되지 않았거나 중지되었습니다.",
+  CONNECTION_REVERIFY_REQUIRED: "고객사 연결 설정을 다시 검증해 주세요.",
   CLIENT_NOT_CONFIGURED: "해당 고객사의 AI 연결 설정을 확인해 주세요.",
   UNAUTHORIZED: "관리자 로그인이 필요합니다.",
   AI_RATE_LIMITED: "AI 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.",

@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     if (Object.keys(value).some(key => !["clientId", "minimumRole", "message", "messages"].includes(key))) {
       return fail(400, "INVALID_REQUEST");
     }
-    const preferences = parseAdminAssistantPreferences(value);
+    const preferences = parseAdminAssistantPreferences(value, true);
     if (!preferences) return fail(400, "INVALID_REQUEST");
     // Streaming mode uses validated transient history; the existing JSON probe is retained.
     if ("messages" in value) {

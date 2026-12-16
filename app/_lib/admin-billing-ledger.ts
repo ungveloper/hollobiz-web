@@ -3,7 +3,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
 import { estimateAdminRequestReservation, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
-import type { AdminClientId } from "@/app/_lib/admin-assistant-preferences";
+import { isBudgetClient } from "@/app/_lib/client-budget-input";
+import { createNewClientRuntimeConnection, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
 
 type BillingSql = Awaited<ReturnType<ReturnType<typeof createClientBillingConnection>["reserve"]>>;
 export type BillingStatus = "completed" | "failed" | "cancelled" | "unknown";
@@ -15,8 +16,9 @@ export type BillingOutcome = {
 
 // Each write has its own short transaction. Never keep a DB transaction open
 // while waiting for OpenAI. Revalidate the actual restricted role and active RLS.
-async function writeBilling<T>(clientId: AdminClientId, work: (sql: BillingSql) => Promise<T>): Promise<T> {
-  const db = createClientBillingConnection(clientId);
+async function writeBilling<T>(clientId: string, work: (sql: BillingSql) => Promise<T>, runtime?: NewClientRuntime): Promise<T> {
+  if (runtime ? runtime.id !== clientId || isBudgetClient(clientId) : !isBudgetClient(clientId)) throw Error("DB_CONFIG_INVALID");
+  const db = runtime ? createNewClientRuntimeConnection(runtime,"writer") : isBudgetClient(clientId) ? createClientBillingConnection(clientId) : (()=>{throw Error("DB_CONFIG_INVALID")})();
   const deadline = setTimeout(() => { void db.end({ timeout: 0 }).catch(() => undefined); }, 25_000);
   try {
     const sql = await db.reserve();
@@ -39,6 +41,12 @@ async function writeBilling<T>(clientId: AdminClientId, work: (sql: BillingSql) 
             and has_function_privilege(current_user, 'ai_billing.finalize_request(uuid,text,text,text,text,text,text,bigint,bigint,bigint,bigint,text,jsonb,text)', 'EXECUTE')
             as allowed`;
         if (identity?.allowed !== true) throw new Error("BILLING_ROLE_INVALID");
+          if(runtime){
+            const [access]=await sql<{allowed:boolean}[]>`select exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_billing.inspect_installation_v1()') and p.prosecdef and p.provolatile='s' and r.rolname=${`${clientId}_install_inspect`} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role') and has_function_privilege(a.oid,p.oid,'EXECUTE'))) and not has_schema_privilege(current_user,'ai_billing','CREATE') as allowed`;
+            if(access?.allowed!==true)throw Error("TENANT_INSPECTOR_INVALID");
+            const [probe]=await sql<{result:{identity?:boolean;tables?:boolean;isolated?:boolean}}[]>`select ai_billing.inspect_installation_v1() as result`;
+            if(probe?.result?.identity!==true||probe.result.tables!==true||probe.result.isolated!==true)throw Error("TENANT_IDENTITY_INVALID");
+          }
         const result = await work(sql);
         await sql`commit`;
         return result;
@@ -88,7 +96,7 @@ export function billingFields(outcome: BillingOutcome) {
 export type BudgetDenial = "BUDGET_UNCONFIGURED" | "BUDGET_EXCEEDED" | "BUDGET_UNRESOLVED";
 export type ReservationDecision = "RESERVED" | BudgetDenial;
 
-export async function reserveBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
+export async function reserveBillingRow(sql: BillingSql, requestId: string, clientId: string,
   actorUserId: string, mode: "json" | "stream", model: string, amount: number): Promise<ReservationDecision> {
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("BILLING_RESERVATION_INVALID");
   const rows = await sql<{ decision: string }[]>`
@@ -102,12 +110,12 @@ export async function reserveBillingRow(sql: BillingSql, requestId: string, clie
   return decision;
 }
 
-export async function lockBillingBudget(sql: BillingSql, clientId: AdminClientId) {
+export async function lockBillingBudget(sql: BillingSql, clientId: string) {
   await sql`select pg_advisory_xact_lock(hashtextextended('ai_billing:budget:v1:' || ${clientId}::text, 0))`;
 }
 
 // Keep the JSON document a text wire parameter to avoid double serialization.
-export async function finalizeBillingRow(sql: BillingSql, requestId: string, clientId: AdminClientId,
+export async function finalizeBillingRow(sql: BillingSql, requestId: string, clientId: string,
   outcome: BillingOutcome) {
   const f = billingFields(outcome);
   const rows = await sql<{ request_id: string }[]>`
@@ -136,13 +144,13 @@ export type BillingRequest = {
 export type BillingStartResult = { ok: true; billing: BillingRequest } |
   { ok: false; code: BudgetDenial | "BILLING_START_FAILED" | "BUDGET_MODEL_UNSUPPORTED" };
 
-export async function startAdminBillingRequest(clientId: AdminClientId, actorUserId: string,
-  mode: "json" | "stream", model: string): Promise<BillingStartResult> {
+export async function startAdminBillingRequest(clientId: string, actorUserId: string,
+  mode: "json" | "stream", model: string, runtime?:NewClientRuntime): Promise<BillingStartResult> {
   const amount = estimateAdminRequestReservation(model);
   if (amount === null) return { ok: false, code: "BUDGET_MODEL_UNSUPPORTED" };
   const requestId = randomUUID();
   try {
-    const decision = await writeBilling(clientId, sql => reserveBillingRow(sql, requestId, clientId, actorUserId, mode, model, amount));
+    const decision = await writeBilling(clientId, sql => reserveBillingRow(sql, requestId, clientId, actorUserId, mode, model, amount), runtime);
     if (decision !== "RESERVED") return { ok: false, code: decision };
   } catch (error) {
     // A lost commit acknowledgment must never trigger a provider request.
@@ -159,7 +167,7 @@ export async function startAdminBillingRequest(clientId: AdminClientId, actorUse
           // and budget updates. No lock is held while the provider is running.
           await lockBillingBudget(sql, clientId);
           await finalizeBillingRow(sql, requestId, clientId, outcome);
-        });
+        }, runtime);
         return true;
       } catch (error) {
         // Keep the reservation held on uncertain settlement. No provider retry.

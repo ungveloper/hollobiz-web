@@ -1,7 +1,7 @@
 "use client";
 
 import AdminAssistant, { type AdminAssistantHandle } from "@/app/_components/admin-assistant";
-import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
+import type { AdminAssistantPreferences, AdminClientOption } from "@/app/_lib/admin-assistant-preferences";
 import CommonSidebar from "@/app/_components/common-sidebar";
 import CommonSidebarLayout from "@/app/_components/common-sidebar-layout";
 import { createContext, useCallback, useContext, useRef, type ReactNode, type RefCallback } from "react";
@@ -9,9 +9,9 @@ import { createContext, useCallback, useContext, useRef, type ReactNode, type Re
 const AssistantRefContext = createContext<RefCallback<AdminAssistantHandle> | null>(null);
 
 // Only the learning page mounts the assistant. The shared shell holds its reset handle.
-export function AdminLearningContent({ initialPreferences }: { initialPreferences: AdminAssistantPreferences }) {
+export function AdminLearningContent({ initialPreferences,clientOptions }: { initialPreferences: AdminAssistantPreferences;clientOptions:AdminClientOption[] }) {
   const registerAssistant = useContext(AssistantRefContext);
-  return <AdminAssistant ref={registerAssistant} initialPreferences={initialPreferences} />;
+  return <AdminAssistant ref={registerAssistant} initialPreferences={initialPreferences} clientOptions={clientOptions} />;
 }
 
 export default function AdminLayout({

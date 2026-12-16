@@ -3,7 +3,7 @@
 import AdminAssistantSelectors from "@/app/_components/admin-assistant-selectors";
 import type {
   AdminAssistantPreferences,
-  AdminClientId,
+  AdminClientOption,
   AdminMinimumRole,
 } from "@/app/_lib/admin-assistant-preferences";
 import {
@@ -25,8 +25,9 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Rea
 
 export type AdminAssistantHandle = { requestNewChat: () => void };
 
-export default function AdminAssistant({ initialPreferences, ref }: {
+export default function AdminAssistant({ initialPreferences, clientOptions, ref }: {
   initialPreferences: AdminAssistantPreferences;
+  clientOptions: AdminClientOption[];
   ref?: Ref<AdminAssistantHandle>;
 }): ReactNode {
   const [conversation, setConversation] = useState(0);
@@ -65,6 +66,7 @@ export default function AdminAssistant({ initialPreferences, ref }: {
       key={conversation}
       ref={ref}
       clientId={preferences.clientId}
+      clientOptions={clientOptions}
       minimumRole={preferences.minimumRole}
       onClientChange={(clientId) => updatePreferences({ clientId })}
       onRoleChange={(minimumRole) => updatePreferences({ minimumRole })}
@@ -76,15 +78,17 @@ export default function AdminAssistant({ initialPreferences, ref }: {
 function AdminConversation({
   ref,
   clientId,
+  clientOptions,
   minimumRole,
   onClientChange,
   onRoleChange,
   onNewChat,
 }: {
   ref?: Ref<AdminAssistantHandle>;
-  clientId: AdminClientId;
+  clientId: string;
+  clientOptions: AdminClientOption[];
   minimumRole: AdminMinimumRole;
-  onClientChange: (value: AdminClientId) => void;
+  onClientChange: (value: string) => void;
   onRoleChange: (value: AdminMinimumRole) => void;
   onNewChat: () => void;
 }): ReactNode {
@@ -94,11 +98,13 @@ function AdminConversation({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const introSectionRef = useRef<HTMLElement>(null);
   const locked = initialMessage !== null;
+  const selectable=clientOptions.some(x=>x.value===clientId);
   const busy = chat.status === "submitted" || chat.status === "streaming";
   // 현재는 UI 검증용 요청 정보이며 실제 권한을 부여하지 않는다.
   const requestBody = { clientId, minimumRole };
 
   const handleStart = (message: string) => {
+    if (!selectable) {toast.add({type:"error",title:"사용 가능한 고객사를 선택해 주세요."});return;}
     if (!message.trim() || locked || busy) return;
 
     setInitialMessage(message);
@@ -160,6 +166,7 @@ function AdminConversation({
   const controls = (
     <AdminAssistantSelectors
       clientId={clientId}
+      clientOptions={clientOptions}
       minimumRole={minimumRole}
       onClientChange={onClientChange}
       onRoleChange={onRoleChange}
@@ -171,6 +178,7 @@ function AdminConversation({
 
   return (
     <>
+      {!selectable&&!locked&&<p role="status" className="absolute top-(--admin-header-height) left-4 z-20 text-sm text-muted-foreground">고객사가 중지되었거나 목록을 확인할 수 없습니다. 사용 가능한 고객사를 선택하거나 새로고침해 주세요.</p>}
       {initialMessage === null ? (
         <ToolsInner>
           <ToolsAssistantIntro

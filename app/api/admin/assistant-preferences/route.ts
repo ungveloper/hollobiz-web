@@ -1,3 +1,4 @@
+import { readAssistantClientOptions } from "@/app/_lib/admin-assistant-client-options";
 import { createAdminSupabaseClient, getAdminSession } from "@/app/_lib/admin-supabase-auth";
 import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
 import { parseAdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
@@ -21,8 +22,12 @@ export async function POST(request: Request) {
   if (!session) return reply(401, false);
 
   const body: unknown = await request.json().catch(() => null);
-  const preferences = parseAdminAssistantPreferences(body);
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 2) return reply(400, false);
+  const preferences = parseAdminAssistantPreferences(body, true);
   if (!preferences) return reply(400, false);
+  const options = await readAssistantClientOptions(client);
+  if (!options) return reply(503, false);
+  if (!options.some(x=>x.value===preferences.clientId)) return reply(409, false);
 
   // Identity comes from the verified session, never from the request body.
   const { error } = await client.from("admin_assistant_preferences").upsert({

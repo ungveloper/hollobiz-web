@@ -5,9 +5,8 @@ import { Menu } from "@base-ui/react/menu";
 import { Check, ChevronDown, LockKeyhole, SquarePen } from "lucide-react";
 
 import {
-  ADMIN_CLIENTS as CLIENTS,
   ADMIN_MINIMUM_ROLES as ROLES,
-  type AdminClientId,
+  type AdminClientOption,
   type AdminMinimumRole,
 } from "@/app/_lib/admin-assistant-preferences";
 
@@ -33,11 +32,11 @@ function ModelSelector<T extends string>({
     <Menu.Root>
       <Menu.Trigger
         disabled={locked}
-        aria-label={`${label}: ${selected?.label ?? value}`}
+        aria-label={`${label}: ${selected?.label ?? (value || "선택 필요")}`}
         render={<Button type="button" variant="outline" size="sm" />}
         className={`min-w-0 shrink! h-8! gap-2! rounded-2xl! px-3! text-sm shadow-none! disabled:opacity-100 max-[400px]:px-2! max-[400px]:gap-1! max-[400px]:text-xs text-foreground`}
       >
-        <span className={`truncate`}>{selected?.label ?? value}</span>
+        <span className={`truncate`}>{selected?.label ?? (value || "선택 필요")}</span>
         {locked ? (
           <LockKeyhole className={`size-4 text-muted-foreground max-[400px]:size-3`} />
         ) : (
@@ -84,6 +83,7 @@ function ModelSelector<T extends string>({
 
 export default function AdminAssistantSelectors({
   clientId,
+  clientOptions,
   minimumRole,
   onClientChange,
   onRoleChange,
@@ -91,9 +91,10 @@ export default function AdminAssistantSelectors({
   busy,
   onNewChat,
 }: {
-  clientId: AdminClientId;
+  clientId: string;
+  clientOptions: AdminClientOption[];
   minimumRole: AdminMinimumRole;
-  onClientChange: (value: AdminClientId) => void;
+  onClientChange: (value: string) => void;
   onRoleChange: (value: AdminMinimumRole) => void;
   locked: boolean;
   busy: boolean;
@@ -118,7 +119,7 @@ export default function AdminAssistantSelectors({
       <ModelSelector
         label="클라이언트"
         value={clientId}
-        options={CLIENTS}
+        options={clientOptions}
         onChange={onClientChange}
         locked={locked}
       />
