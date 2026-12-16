@@ -14,7 +14,7 @@ export type RuntimeStateAction = {action:"activate"|"suspend";clientId:string;ex
 
 // A central transaction serializes admission, installation checks, and status changes.
 // It is never kept open during provider generation or settlement.
-async function withRuntimeLock<T>(id:string,work:(sql:Sql)=>Promise<T>):Promise<T> {
+export async function withRuntimeLock<T>(id:string,work:(sql:Sql)=>Promise<T>):Promise<T> {
   const db=createInstallationSyncConnection();
   const deadline=setTimeout(()=>{void db.end({timeout:0}).catch(()=>undefined)},45000);
   try {
