@@ -9,11 +9,11 @@ import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
 import type { LearningCatalog } from "@/app/_lib/learning-structure";
 import type { ComparisonSnapshot } from "@/app/_lib/learning-comparison";
 import { LEARNING_COMPARISON_PLAN_INSTRUCTIONS, LEARNING_COMPARISON_PLAN_SCHEMA, parseComparedLearningPlan, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
-import { readLearningCatalog, readLearningComparisonContext, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import { readAnswerCandidateContext, readLearningCatalog, readLearningComparisonContext, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
 import { LEARNING_SEARCH_CONTEXT_INSTRUCTIONS, type LearningSearchResult } from "@/app/_lib/learning-search-context";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
 import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
-import { buildApprovedAnswerInput, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
+import { buildAdaptiveAnswerInput, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
 
 export type ConversationRequest = {token:unknown; verifyRoot:()=>Promise<boolean>};
 type Config = {apiKey:string;model:string};
@@ -41,7 +41,7 @@ export async function admitConversationTurn(id:string,actor:string,mode:"json"|"
     const reader=resolveKnowledgeReader(id);
     if(!reader||reader.id!==writer.id||reader.project!==writer.project||reader.host!==writer.host||reader.ca!==writer.ca)return fail(503,"KNOWLEDGE_UNAVAILABLE");
     let answerInput:string;
-    try{answerInput=buildApprovedAnswerInput(parsed,await readLearningComparisonContext(reader,parsed[parsed.length-1].text));}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    try{answerInput=await buildAdaptiveAnswerInput(parsed,()=>readLearningComparisonContext(reader,parsed[parsed.length-1].text),()=>readAnswerCandidateContext(reader,"owner",parsed[parsed.length-1].text),signal);}catch{return signal.aborted?fail(408,"REQUEST_ABORTED"):fail(503,"KNOWLEDGE_UNAVAILABLE");}
     if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!sameConversationWriter(writer,resolveConversationWriter(id))||!sameConversationWriter(reader,resolveKnowledgeReader(id)))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
@@ -55,8 +55,8 @@ export async function admitConversationTurn(id:string,actor:string,mode:"json"|"
 function matches(ctx:Context,config:Config,runtime:NewClientRuntime|null) {
   return sameConfig(ctx.config,config)&&runtimeMatches(ctx.writer,runtime)&&(!runtime?ctx.fingerprint===null:runtimeFingerprint(runtime)===ctx.fingerprint)&&sameConversationWriter(ctx.writer,resolveConversationWriter(ctx.id));
 }
-// Release checks never reserve AI budget or call a provider. Re-read the full bounded
-// authorized input, not just lexical hits, before persistence and before delivery.
+// Release checks never reserve AI budget or call a provider. Independently rebuild
+// the same complete/candidate-only authorized input before persistence and delivery.
 export async function verifyApprovedAnswerRelease(ctx:Context,signal:AbortSignal):Promise<Failure|null> {
   const denied=()=>fail(409,"ANSWER_CONTEXT_CHANGED");
   if(signal.aborted)return fail(408,"REQUEST_ABORTED");
@@ -71,13 +71,13 @@ export async function verifyApprovedAnswerRelease(ctx:Context,signal:AbortSignal
     if(runtime){const [row]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${ctx.id},${ctx.actor}::uuid,${runtime.project},${runtime.model},${ctx.fingerprint}) as allowed`;if(row?.allowed!==true)return denied();}
     const reader=resolveKnowledgeReader(ctx.id);
     if(!reader||!sameConversationWriter(ctx.answerReader,reader))return denied();
-    const fresh=buildApprovedAnswerInput(ctx.answerMessages,await readLearningComparisonContext(reader,ctx.answerMessages[ctx.answerMessages.length-1].text));
+    const fresh=await buildAdaptiveAnswerInput(ctx.answerMessages,()=>readLearningComparisonContext(reader,ctx.answerMessages[ctx.answerMessages.length-1].text),()=>readAnswerCandidateContext(reader,"owner",ctx.answerMessages[ctx.answerMessages.length-1].text),signal);
     if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     const currentRuntime=legacy?null:resolveNewClientRuntime(ctx.id),currentConfig=legacy?getClientOpenAIConfig(ctx.id):currentRuntime;
     if(!currentConfig||!matches(ctx,currentConfig,currentRuntime)||!sameConversationWriter(reader,resolveKnowledgeReader(ctx.id))||fresh!==ctx.answerInput)return denied();
     return signal.aborted?fail(408,"REQUEST_ABORTED"):null;
-  });}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+  });}catch{return signal.aborted?fail(408,"REQUEST_ABORTED"):fail(503,"KNOWLEDGE_UNAVAILABLE");}
 }
 const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
 // Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.

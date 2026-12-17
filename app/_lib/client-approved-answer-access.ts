@@ -5,8 +5,8 @@ import { withRuntimeLock } from "@/app/_lib/admin-client-runtime-state";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
 import { resolveNewClientRuntime } from "@/app/_lib/new-client-runtime";
 import { runtimeFingerprint } from "@/app/_lib/new-client-binding";
-import { resolveKnowledgeReader, readRoleScopedLearningContext, validKnowledgeClientId, validKnowledgeCursor, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
-import { buildApprovedAnswerInput, parseAnswerMessages } from "@/app/_lib/approved-answer-context";
+import { resolveKnowledgeReader, readRoleScopedLearningContext, readAnswerCandidateContext, validKnowledgeClientId, validKnowledgeCursor, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import { buildAdaptiveAnswerInput, parseAnswerMessages } from "@/app/_lib/approved-answer-context";
 
 type Identity = { actorId:string; role:ClientMembership["role"] };
 export type ClientAnswerBinding = { reader:KnowledgeReader; project:string|null; model:string|null; fingerprint:string|null };
@@ -66,8 +66,7 @@ export async function withAuthorizedClientAnswerContext<T extends {ok:boolean}>(
       };
       if(!await authorizeConfig())return fail("KNOWLEDGE_UNAVAILABLE");
       if(signal.aborted)return fail("REQUEST_ABORTED");
-      const result=await readRoleScopedLearningContext(config.reader,initial.role,messages[0].text);
-      const answerInput=buildApprovedAnswerInput(messages,result);
+      const answerInput=await buildAdaptiveAnswerInput(messages,()=>readRoleScopedLearningContext(config.reader,initial.role,messages[0].text),()=>readAnswerCandidateContext(config.reader,initial.role,messages[0].text),signal);
       if(signal.aborted)return fail("REQUEST_ABORTED");
       if(!await authorizeConfig()||!sameClientAnswerBinding(config,binding(clientId)))return fail("KNOWLEDGE_UNAVAILABLE");
       if(!sameIdentity(initial,await identity()))return fail("ACCESS_DENIED");
