@@ -17,7 +17,7 @@ import { buildApprovedAnswerInput, parseAnswerMessages, type AnswerMessage } fro
 
 export type ConversationRequest = {token:unknown; verifyRoot:()=>Promise<boolean>};
 type Config = {apiKey:string;model:string};
-type Context = {id:string;actor:string;writer:ConversationWriter;turn:ConversationTurn;config:Config;fingerprint:string|null;request:ConversationRequest;answerInput:string};
+type Context = {id:string;actor:string;writer:ConversationWriter;turn:ConversationTurn;config:Config;fingerprint:string|null;request:ConversationRequest;answerInput:string;answerMessages:AnswerMessage[];answerReader:KnowledgeReader};
 type Failure = {ok:false;status:number;code:string};
 const fail=(status:number,code:string):Failure=>({ok:false,status,code});
 const sameConfig=(a:Config,b:Config|null)=>!!b&&a.apiKey===b.apiKey&&a.model===b.model;
@@ -45,7 +45,7 @@ export async function admitConversationTurn(id:string,actor:string,mode:"json"|"
     if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!sameConversationWriter(writer,resolveConversationWriter(id))||!sameConversationWriter(reader,resolveKnowledgeReader(id)))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
-    context={id,actor,writer,turn,config:{apiKey:config.apiKey,model:config.model},fingerprint,request,answerInput};
+    context={id,actor,writer,turn,config:{apiKey:config.apiKey,model:config.model},fingerprint,request,answerInput,answerMessages:parsed,answerReader:reader};
     return null;
   });
   if(!admitted.ok)return admitted;
@@ -54,6 +54,30 @@ export async function admitConversationTurn(id:string,actor:string,mode:"json"|"
 }
 function matches(ctx:Context,config:Config,runtime:NewClientRuntime|null) {
   return sameConfig(ctx.config,config)&&runtimeMatches(ctx.writer,runtime)&&(!runtime?ctx.fingerprint===null:runtimeFingerprint(runtime)===ctx.fingerprint)&&sameConversationWriter(ctx.writer,resolveConversationWriter(ctx.id));
+}
+// Release checks never reserve AI budget or call a provider. Re-read the full bounded
+// authorized input, not just lexical hits, before persistence and before delivery.
+export async function verifyApprovedAnswerRelease(ctx:Context,signal:AbortSignal):Promise<Failure|null> {
+  const denied=()=>fail(409,"ANSWER_CONTEXT_CHANGED");
+  if(signal.aborted)return fail(408,"REQUEST_ABORTED");
+  try{return await withRuntimeLock<Failure|null>(ctx.id,async sql=>{
+    if(signal.aborted)return fail(408,"REQUEST_ABORTED");
+    if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    const [state]=await sql<{status:string|null}[]>`select platform.client_runtime_state_v1(${ctx.id},${ctx.actor}::uuid) as status`;
+    const legacy=isBudgetClient(ctx.id);
+    if(state?.status!=="active"&&!(legacy&&state?.status==="provisioning"))return denied();
+    const runtime=legacy?null:resolveNewClientRuntime(ctx.id),config=legacy?getClientOpenAIConfig(ctx.id):runtime;
+    if(!config||!matches(ctx,config,runtime))return denied();
+    if(runtime){const [row]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${ctx.id},${ctx.actor}::uuid,${runtime.project},${runtime.model},${ctx.fingerprint}) as allowed`;if(row?.allowed!==true)return denied();}
+    const reader=resolveKnowledgeReader(ctx.id);
+    if(!reader||!sameConversationWriter(ctx.answerReader,reader))return denied();
+    const fresh=buildApprovedAnswerInput(ctx.answerMessages,await readLearningComparisonContext(reader,ctx.answerMessages[ctx.answerMessages.length-1].text));
+    if(signal.aborted)return fail(408,"REQUEST_ABORTED");
+    if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    const currentRuntime=legacy?null:resolveNewClientRuntime(ctx.id),currentConfig=legacy?getClientOpenAIConfig(ctx.id):currentRuntime;
+    if(!currentConfig||!matches(ctx,currentConfig,currentRuntime)||!sameConversationWriter(reader,resolveKnowledgeReader(ctx.id))||fresh!==ctx.answerInput)return denied();
+    return signal.aborted?fail(408,"REQUEST_ABORTED"):null;
+  });}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
 }
 const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
 // Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.

@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 const errorMessages: Readonly<Record<string, string>> = {
   CONVERSATION_NOT_CONFIGURED: "고객사의 대화 저장 연결을 확인해 주세요.",
   KNOWLEDGE_UNAVAILABLE: "승인된 지식 조회를 확인하지 못했습니다. 고객사 연결과 조회 한도를 확인해 주세요.",
+  ANSWER_CONTEXT_CHANGED: "답변 생성 중 권한 또는 승인 정보가 변경되어 답변을 표시하지 않았습니다. 비용 및 대화 저장 상태를 확인해 주세요.",
   INVALID_CONVERSATION: "대화 연결 정보가 유효하지 않습니다. 새 대화를 시작해 주세요.",
   BUDGET_UNCONFIGURED: "해당 고객사의 월간 AI 예산이 설정되지 않았습니다.",
   BUDGET_EXCEEDED: "해당 고객사의 사용 가능한 AI 예산이 부족합니다.",
