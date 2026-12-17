@@ -4,16 +4,12 @@ import type { BillingOutcome, BillingRequest } from "@/app/_lib/admin-billing-le
 import { admitConversationTurn, persistAdminConversation, type ConversationRequest, type ConversationPersistence } from "@/app/_lib/admin-conversation-turn";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
+import { ANSWER_MAX_MESSAGE_LENGTH, APPROVED_ANSWER_INSTRUCTIONS, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
 
-export const ADMIN_ASSISTANT_MAX_MESSAGE_LENGTH = 4000;
+export const ADMIN_ASSISTANT_MAX_MESSAGE_LENGTH = ANSWER_MAX_MESSAGE_LENGTH;
 const REQUEST_TIMEOUT_MS = 60_000;
 
-const instructions = [
-  "You are an assistant for the Hollobiz administrator interface.",
-  "Reply in the language of the user's message unless asked otherwise.",
-  "This integration only generates text. No knowledge database or tools are connected.",
-  "Do not claim to have learned, saved, changed, or retrieved business data.",
-].join("\n");
+const instructions = APPROVED_ANSWER_INSTRUCTIONS;
 
 type Usage = { inputTokens: number; outputTokens: number; totalTokens: number };
 type Failure = { ok: false; status: number; code: string };
@@ -67,7 +63,7 @@ export async function generateAdminAssistantReply(
   actorUserId: string,
   conversation: ConversationRequest,
 ): Promise<Success | Failure> {
-  const start = await admitConversationTurn(preferences.clientId, actorUserId, "json", signal, conversation);
+  const start = await admitConversationTurn(preferences.clientId, actorUserId, "json", signal, conversation, [{role:"user",text:message}]);
   if (!start.ok) return start;
   const {config,billing,context}=start;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -84,7 +80,7 @@ export async function generateAdminAssistantReply(
       body: JSON.stringify({
         model: config.model,
         instructions,
-        input: message,
+        input: context.answerInput,
         max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
         store: false,
@@ -136,26 +132,9 @@ export async function generateAdminAssistantReply(
 
 // Text-only, transient conversation context. Never accept system instructions,
 // tools, response IDs, model overrides, or credentials from the browser.
-export type AdminAssistantMessage = { role: "user" | "assistant"; text: string };
-const MAX_HISTORY_MESSAGES = 20;
-const MAX_HISTORY_LENGTH = 8000;
-
+export type AdminAssistantMessage = AnswerMessage;
 export function parseAdminAssistantMessages(value: unknown): AdminAssistantMessage[] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_HISTORY_MESSAGES) return null;
-  const messages: AdminAssistantMessage[] = [];
-  let totalLength = 0;
-  for (const entry of value) {
-    const item = record(entry);
-    if (!item || Object.keys(item).some(key => key !== "role" && key !== "text") ||
-        (item.role !== "user" && item.role !== "assistant") ||
-        typeof item.text !== "string" || !item.text.trim() ||
-        item.text.length > (item.role === "user" ? ADMIN_ASSISTANT_MAX_MESSAGE_LENGTH : MAX_HISTORY_LENGTH)) return null;
-    totalLength += item.text.length;
-    if (totalLength > MAX_HISTORY_LENGTH) return null;
-    messages.push({ role: item.role, text: item.text });
-  }
-  if (messages[0].role !== "user" || messages[messages.length - 1].role !== "user") return null;
-  return messages;
+  return parseAnswerMessages(value);
 }
 
 const MAX_SSE_EVENT_LENGTH = 256 * 1024;
@@ -170,7 +149,7 @@ export async function streamAdminAssistantReply(
   actorUserId: string,
   conversation: ConversationRequest,
 ): Promise<Failure | { ok: true; response: Response }> {
-  const start = await admitConversationTurn(preferences.clientId, actorUserId, "stream", signal, conversation);
+  const start = await admitConversationTurn(preferences.clientId, actorUserId, "stream", signal, conversation, messages);
   if (!start.ok) return start;
   const {config,billing,context}=start;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -190,7 +169,7 @@ export async function streamAdminAssistantReply(
       body: JSON.stringify({
         model: config.model,
         instructions,
-        input: messages.map(({ role, text }) => ({ role, content: text })),
+        input: context.answerInput,
         max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
         store: false,

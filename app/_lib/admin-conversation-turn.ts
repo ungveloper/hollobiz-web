@@ -13,15 +13,18 @@ import { readLearningCatalog, readLearningComparisonContext, resolveKnowledgeRea
 import { LEARNING_SEARCH_CONTEXT_INSTRUCTIONS, type LearningSearchResult } from "@/app/_lib/learning-search-context";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
 import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
+import { buildApprovedAnswerInput, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
 
 export type ConversationRequest = {token:unknown; verifyRoot:()=>Promise<boolean>};
 type Config = {apiKey:string;model:string};
-type Context = {id:string;actor:string;writer:ConversationWriter;turn:ConversationTurn;config:Config;fingerprint:string|null;request:ConversationRequest};
+type Context = {id:string;actor:string;writer:ConversationWriter;turn:ConversationTurn;config:Config;fingerprint:string|null;request:ConversationRequest;answerInput:string};
 type Failure = {ok:false;status:number;code:string};
 const fail=(status:number,code:string):Failure=>({ok:false,status,code});
 const sameConfig=(a:Config,b:Config|null)=>!!b&&a.apiKey===b.apiKey&&a.model===b.model;
 const runtimeMatches=(writer:ConversationWriter,runtime:NewClientRuntime|null)=>runtime===null?isBudgetClient(writer.id):runtime.id===writer.id&&runtime.project===writer.project&&runtime.host===writer.host&&runtime.ca===writer.ca;
-export async function admitConversationTurn(id:string,actor:string,mode:"json"|"stream",signal:AbortSignal,request:ConversationRequest) {
+export async function admitConversationTurn(id:string,actor:string,mode:"json"|"stream",signal:AbortSignal,request:ConversationRequest,messages:readonly AnswerMessage[]) {
+  const parsed=parseAnswerMessages(messages);
+  if(!parsed)return fail(400,"INVALID_REQUEST");
   let context:Context|undefined;
   const admitted=await admitAdminAssistant(id,actor,mode,signal,async(config,runtime)=>{
     if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
@@ -32,8 +35,17 @@ export async function admitConversationTurn(id:string,actor:string,mode:"json"|"
     const fingerprint=runtime?runtimeFingerprint(runtime):null;
     if(runtime&&!fingerprint)return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     try{await checkConversationWriter(writer);}catch{return fail(503,"CONVERSATION_NOT_CONFIGURED");}
+    if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
-    context={id,actor,writer,turn,config:{apiKey:config.apiKey,model:config.model},fingerprint,request};
+    // Existing platform-root operation only. Owner-visible read, not the browser's minimumRole.
+    const reader=resolveKnowledgeReader(id);
+    if(!reader||reader.id!==writer.id||reader.project!==writer.project||reader.host!==writer.host||reader.ca!==writer.ca)return fail(503,"KNOWLEDGE_UNAVAILABLE");
+    let answerInput:string;
+    try{answerInput=buildApprovedAnswerInput(parsed,await readLearningComparisonContext(reader,parsed[parsed.length-1].text));}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    if(signal.aborted)return fail(408,"REQUEST_ABORTED");
+    if(!await request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    if(!sameConversationWriter(writer,resolveConversationWriter(id))||!sameConversationWriter(reader,resolveKnowledgeReader(id)))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
+    context={id,actor,writer,turn,config:{apiKey:config.apiKey,model:config.model},fingerprint,request,answerInput};
     return null;
   });
   if(!admitted.ok)return admitted;

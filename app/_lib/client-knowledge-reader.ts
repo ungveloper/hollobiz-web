@@ -125,7 +125,7 @@ export async function readLearningComparisonSnapshot(config:KnowledgeReader) {
   });
 }
 
-// Root classification only. Caller holds the central lock, verifies live root
+// Root answer and classification only. Caller holds the central lock, verifies live root
 // and binds credentials to the selected tenant. Never accept a browser role.
 export async function readLearningComparisonContext(config:KnowledgeReader,input:string) {
   return withKnowledgeReader(config,async sql=>{
