@@ -4,7 +4,7 @@ import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import postgres from "postgres";
 import { resolveTenantKnowledgeCredential, validKnowledgeCursor } from "@/app/_lib/client-knowledge-reader";
 import type { LearningCatalog } from "@/app/_lib/learning-structure";
-import type { ComparisonSnapshot } from "@/app/_lib/learning-comparison";
+import type { LearningPlanSnapshot } from "@/app/_lib/learning-comparison";
 import { comparedPlanCurrent, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
 
@@ -74,14 +74,14 @@ async function withWriter<T>(config:ConversationWriter,work:(sql:Awaited<ReturnT
   }finally{clearTimeout(deadline);await db.end({timeout:0}).catch(()=>undefined);}
 }
 export async function checkConversationWriter(config:ConversationWriter){await withWriter(config,async()=>true,true);}
-export async function saveCompletedConversation(config:ConversationWriter,actor:string,turn:ConversationTurn,input:string,output:string,intent:StoredConversationIntent,billingId:string,draft?:{plan:ComparedLearningPlan;billingId:string;snapshot:ComparisonSnapshot;catalog:LearningCatalog}) {
+export async function saveCompletedConversation(config:ConversationWriter,actor:string,turn:ConversationTurn,input:string,output:string,intent:StoredConversationIntent,billingId:string,draft?:{plan:ComparedLearningPlan;billingId:string;snapshot:LearningPlanSnapshot;catalog:LearningCatalog}) {
   if(!validKnowledgeCursor(actor)||!validKnowledgeCursor(turn.conversationId)||!validKnowledgeCursor(turn.userId)||!validKnowledgeCursor(turn.assistantId)||!validKnowledgeCursor(billingId)||!input.trim()||input.length>4000||Buffer.byteLength(input)>16000||!output.trim()||Buffer.byteLength(output)>65536)throw Error("CONVERSATION_INPUT_INVALID");
   if(draft&&(!validKnowledgeCursor(draft.billingId)||draft.billingId===billingId||draft.plan.intent!==intent||!(intent==="learning"||intent==="mixed")||draft.plan.proposals.length<1||draft.plan.proposals.length>8||!comparedPlanCurrent(draft.plan,draft.snapshot)||Buffer.byteLength(JSON.stringify(draft.plan))>65536))throw Error("LEARNING_DRAFT_INVALID");
   return await withWriter(config,async sql=>{
     const rows=await sql<{code:string}[]>`select ai_knowledge.record_completed_turn_v1(${config.id},${actor}::uuid,${turn.conversationId}::uuid,${turn.userId}::uuid,${turn.assistantId}::uuid,${input},${output},${intent},${billingId}::uuid) as code`;
     if(rows.length!==1||! ["SAVED","ALREADY_SAVED"].includes(rows[0].code))throw Error("CONVERSATION_WRITE_FAILED");
     if(draft){
-      const staged=await sql<{code:string}[]>`select ai_knowledge.record_learning_draft_v5(${config.id},${actor}::uuid,${turn.conversationId}::uuid,${turn.userId}::uuid,${billingId}::uuid,${draft.billingId}::uuid,${JSON.stringify(draft.plan)}::text::jsonb,${JSON.stringify(draft.snapshot.entries)}::text::jsonb,${JSON.stringify(draft.catalog)}::text::jsonb) as code`;
+      const staged=await sql<{code:string}[]>`select ai_knowledge.record_learning_draft_v5(${config.id},${actor}::uuid,${turn.conversationId}::uuid,${turn.userId}::uuid,${billingId}::uuid,${draft.billingId}::uuid,${JSON.stringify(draft.plan)}::text::jsonb,${JSON.stringify("coverage" in draft.snapshot?draft.snapshot.approvedEntries:draft.snapshot.entries)}::text::jsonb,${JSON.stringify(draft.catalog)}::text::jsonb) as code`;
       if(staged.length!==1||!["SAVED","ALREADY_SAVED","REVIEW_REQUIRED"].includes(staged[0].code))throw Error("LEARNING_DRAFT_WRITE_FAILED");
       if(staged[0].code==="REVIEW_REQUIRED")return "REVIEW_REQUIRED" as const;
     }

@@ -7,9 +7,9 @@ import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import { checkConversationWriter, makeConversationTurn, resolveConversationWriter, sameConversationWriter, saveCompletedConversation, type ConversationWriter, type ConversationTurn } from "@/app/_lib/client-conversation-writer";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
 import type { LearningCatalog } from "@/app/_lib/learning-structure";
-import type { ComparisonSnapshot } from "@/app/_lib/learning-comparison";
+import { learningPlanEntries, type LearningPlanSnapshot } from "@/app/_lib/learning-comparison";
 import { LEARNING_COMPARISON_PLAN_INSTRUCTIONS, LEARNING_COMPARISON_PLAN_SCHEMA, parseComparedLearningPlan, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
-import { readAnswerCandidateContext, readLearningCatalog, readLearningComparisonContext, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
+import { readAnswerCandidateContext, readLearningCatalog, readLearningComparisonContext, readPagedLearningComparisonContext, resolveKnowledgeReader, type KnowledgeReader } from "@/app/_lib/client-knowledge-reader";
 import { LEARNING_SEARCH_CONTEXT_INSTRUCTIONS, type LearningSearchResult } from "@/app/_lib/learning-search-context";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS } from "@/app/_lib/openai-pricing";
 import type { BillingOutcome } from "@/app/_lib/admin-billing-ledger";
@@ -82,19 +82,33 @@ export async function verifyApprovedAnswerRelease(ctx:Context,signal:AbortSignal
 const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
 // Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.
 // A denial or failed classification leaves the completed answer eligible for unclassified storage.
-type Classification = {intent:StoredConversationIntent;draft?:{plan:ComparedLearningPlan;billingId:string;reader:KnowledgeReader;snapshot:ComparisonSnapshot;catalog:LearningCatalog}};
+type Classification = {intent:StoredConversationIntent;draft?:{plan:ComparedLearningPlan;billingId:string;reader:KnowledgeReader;snapshot:LearningPlanSnapshot;catalog:LearningCatalog}};
 async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Classification> {
   const unclassified:Classification={intent:"unclassified"};
   if(signal.aborted)return unclassified;
-  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:ComparisonSnapshot|undefined,search:LearningSearchResult|undefined;
+  let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:LearningPlanSnapshot|undefined,search:LearningSearchResult|undefined;
   const start=await admitAdminAssistant(ctx.id,ctx.actor,"json",signal,async(config,runtime)=>{
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     const candidate=resolveKnowledgeReader(ctx.id);
     if(!candidate||candidate.id!==ctx.writer.id||candidate.project!==ctx.writer.project||candidate.host!==ctx.writer.host||candidate.ca!==ctx.writer.ca)return fail(503,"KNOWLEDGE_UNAVAILABLE");
     // This internal root-only classification uses owner-visible approved metadata, not a browser-selected role.
-    try{catalog=await readLearningCatalog(candidate,"owner");const context=await readLearningComparisonContext(candidate,input);snapshot=context.snapshot;search=context.search;reader=candidate;}catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    try {
+      catalog=await readLearningCatalog(candidate,"owner");
+      try {const context=await readLearningComparisonContext(candidate,input);snapshot=context.snapshot;search=context.search;}
+      catch(error){
+        if(signal.aborted||!(error instanceof Error)||!(error.message==="LEARNING_COMPARISON_TOO_LARGE"||error.message==="KNOWLEDGE_RESULT_TOO_LARGE"))throw error;
+        const expanded=await readPagedLearningComparisonContext(candidate,input,signal);
+        // Use the catalog, search and complete pages from the SAME read transaction.
+        if(expanded.snapshot.coverage!=="complete_paginated")throw Error("PAGED_LEARNING_INVALID");
+        learningPlanEntries(expanded.snapshot);
+        snapshot=expanded.snapshot;catalog=expanded.catalog;search=expanded.search;
+      }
+      reader=candidate;
+    }catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
+    if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
+    if(!sameConversationWriter(candidate,resolveKnowledgeReader(ctx.id))||!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
     return null;
   });
   if(!start.ok)return unclassified;
@@ -105,7 +119,7 @@ async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Cla
   try{
     if(signal.aborted){outcome={status:"cancelled",reason:"REQUEST_ABORTED"};}
     else{
-      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_COMPARISON_PLAN_INSTRUCTIONS+"\n"+LEARNING_SEARCH_CONTEXT_INSTRUCTIONS,input:JSON.stringify({message:input,catalog,approved_entries:snapshot.entries,lexical_search:search}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_comparison",strict:true,schema:LEARNING_COMPARISON_PLAN_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
+      const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${start.config.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:start.config.model,instructions:LEARNING_COMPARISON_PLAN_INSTRUCTIONS+"\n"+LEARNING_SEARCH_CONTEXT_INSTRUCTIONS,input:JSON.stringify({message:input,catalog,approved_entries:"coverage" in snapshot?snapshot.approvedEntries:snapshot.entries,lexical_search:search}),max_output_tokens:Math.min(ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,1024),service_tier:"default",store:false,text:{format:{type:"json_schema",name:"learning_structure_comparison",strict:true,schema:LEARNING_COMPARISON_PLAN_SCHEMA}}}),cache:"no-store",redirect:"error",signal:AbortSignal.any([signal,timeout])});
       if(!r.ok){await r.body?.cancel().catch(()=>undefined);outcome={status:"failed",reason:"CLASSIFIER_HTTP_ERROR"};}
       else{
         const data=record(await r.json());

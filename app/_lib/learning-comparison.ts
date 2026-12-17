@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { findPagedLearningEvidenceMatches, type PagedLearningSnapshot } from "@/app/_lib/paged-learning-comparison";
 
 export const MAX_COMPARISON_ENTRIES = 49;
 export const MAX_COMPARISON_BYTES = 65536;
@@ -9,6 +10,8 @@ export type ComparisonEntry = { entryId: string; revisionNo: number; title: stri
 // A complete snapshot means the bounded approved/current/owner-visible read completed,
 // not that all historical or draft data was inspected or the model understood it.
 export type ComparisonSnapshot = { entries: ComparisonEntry[] };
+// Only the classifier/learning writer may opt into the separately verified complete page contract.
+export type LearningPlanSnapshot = ComparisonSnapshot | PagedLearningSnapshot;
 export type ComparisonReference = { entryId: string; baseRevisionNo: number };
 export type LearningComparison = { kind: LearningComparisonKind; targets: ComparisonReference[]; exactDuplicateIds: string[]; normalizedDuplicateIds: string[]; snapshotFingerprint: string };
 const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -61,10 +64,29 @@ export const LEARNING_COMPARISON_INSTRUCTIONS = [
   "All comparisons are review suggestions; exact or Unicode/whitespace-equivalent text is only a possible duplicate, never automatic identity. If the scope is unclear use uncertain, not new or update.",
 ].join("\n");
 
+export function learningPlanEntries(snapshot: LearningPlanSnapshot): ComparisonEntry[] {
+  if (!("coverage" in snapshot)) {
+    if (!exact(snapshot, ["entries"])) throw Error("LEARNING_COMPARISON_INVALID");
+    return makeComparisonSnapshot(snapshot.entries).entries;
+  }
+  // Revalidate the complete paged shape, bounds and its distinct digest. This is
+  // not proof of DB coverage; the collector and locked v3 reread are authoritative.
+  findPagedLearningEvidenceMatches(snapshot, "validation");
+  if (snapshot.coverage !== "complete_paginated") throw Error("PAGED_LEARNING_INVALID");
+  return snapshot.approvedEntries.map(({entryId,revisionNo,title,content})=>({entryId,revisionNo,title,content}));
+}
 export function parseLearningComparison(value: unknown, evidence: string, snapshot: ComparisonSnapshot): LearningComparison | null {
+  try { return parseComparisonEntries(value,evidence,makeComparisonSnapshot(snapshot.entries).entries); } catch { return null; }
+}
+export function parsePagedLearningComparison(value: unknown, evidence: string, snapshot: PagedLearningSnapshot): LearningComparison | null {
+  try {
+    if (snapshot.coverage !== "complete_paginated") return null;
+    return parseComparisonEntries(value,evidence,learningPlanEntries(snapshot));
+  } catch { return null; }
+}
+function parseComparisonEntries(value:unknown,evidence:string,entries:ComparisonEntry[]):LearningComparison|null {
   try {
     if (typeof evidence !== "string" || !evidence.trim() || [...evidence].length > 500) return null;
-    const { entries } = makeComparisonSnapshot(snapshot.entries);
     if (!exact(value, ["kind", "target_entry_ids"]) || typeof value.kind !== "string" ||
         !(LEARNING_COMPARISON_KINDS as readonly string[]).includes(value.kind) || !Array.isArray(value.target_entry_ids) || value.target_entry_ids.length > 8) return null;
     const kind = value.kind as LearningComparisonKind;
