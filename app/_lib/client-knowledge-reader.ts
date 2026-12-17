@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPagedLearningNotAborted, collectPagedLearningSnapshot } from "@/app/_lib/paged-learning-comparison";
 import { makeAnswerCandidateContext } from "@/app/_lib/answer-candidate-context";
 import { X509Certificate } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -184,4 +185,44 @@ export async function readAnswerCandidateContext(config:KnowledgeReader,role:Cli
     const rows=await sql`select entry_id,revision_no,title,content from ai_knowledge.read_answer_candidates_v1(${config.id},${role},array(select jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb)::uuid)) order by entry_id`;
     return makeAnswerCandidateContext(search,parseApprovedKnowledge(rows,null,LEARNING_SEARCH_LIMIT));
   },true);
+}
+
+// STEP 05F-3C-1: server-internal root-only comparison foundation. Not a writer
+// input, answer envelope, or authorization token. The caller must verify live
+// platform root and hold the central runtime lock; no browser role argument.
+// All pages, approved catalog and lexical hint share one read-only snapshot.
+export async function readPagedLearningComparisonContext(config:KnowledgeReader,input:string,signal:AbortSignal) {
+  if(!validKnowledgeClientId(config.id)||typeof input!=="string"||!input.trim()||input.length>4000||input.includes("\0")||/\p{Cs}/u.test(input))throw Error("KNOWLEDGE_INVALID_INPUT");
+  assertPagedLearningNotAborted(signal);
+  const result=await withKnowledgeReader(config,async sql=>{
+    const [check]=await sql<{allowed:boolean}[]>`select count(*)=3
+      and coalesce(bool_and(p.prosecdef and p.provolatile='s' and r.rolname=${config.id+"_knowledge_exec"}
+      and 'row_security=on'=any(p.proconfig)
+      and 'search_path=pg_catalog,pg_temp'=any(array(select replace(x,' ','') from unnest(p.proconfig) q(x)))
+      and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls)
+      and has_function_privilege(current_user,p.oid,'EXECUTE')
+      and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE'))
+      and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and a.grantee not in (p.proowner,(select oid from pg_roles where rolname=current_user)) and not (p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.read_learning_catalog_v1(text,text)')) and a.grantee=(select oid from pg_roles where rolname=${config.id+"_conv_exec"})))),false) as allowed
+      from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.read_learning_catalog_v1(text,text)'),to_regprocedure('ai_knowledge.search_learning_candidates_v1(text,text,text,integer)'))`;
+    if(check?.allowed!==true)throw Error("PAGED_LEARNING_ROLE_INVALID");
+    const snapshot=await collectPagedLearningSnapshot(async(after,limit)=>{
+      const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${after}::uuid,${limit}) order by entry_id`;
+      return parseApprovedKnowledge(rows,after,limit);
+    },signal);
+    assertPagedLearningNotAborted(signal);
+    const catalogs=await sql<{catalog:unknown}[]>`select ai_knowledge.read_learning_catalog_v1(${config.id},${"owner"}) as catalog`;
+    if(catalogs.length!==1)throw Error("LEARNING_CATALOG_INVALID");
+    const catalog=parseLearningCatalog(catalogs[0].catalog);
+    assertPagedLearningNotAborted(signal);
+    let search:LearningSearchResult={status:"not_queried",coverage:"candidate_only"};
+    if(searchQueryEligible(input)){
+      const rows=await sql<{result:unknown}[]>`select ai_knowledge.search_learning_candidates_v1(${config.id},${"owner"},${input},${LEARNING_SEARCH_LIMIT}) as result`;
+      if(rows.length!==1)throw Error("LEARNING_SEARCH_INVALID_RESULT");
+      search=parseLearningSearchResult(rows[0].result,LEARNING_SEARCH_LIMIT);
+    }
+    assertPagedLearningNotAborted(signal);
+    return {snapshot,catalog,search:bindSearchToSnapshot(search,snapshot.approvedEntries)};
+  },true);
+  assertPagedLearningNotAborted(signal);
+  return result;
 }
