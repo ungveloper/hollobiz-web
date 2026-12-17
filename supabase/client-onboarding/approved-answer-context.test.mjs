@@ -28,6 +28,8 @@ function loader(stubs={},mockFetch=()=>{throw Error('NETWORK_FORBIDDEN');}){
  return load;
 }
 const pure=loader()('approved-answer-context');
+const validCitation={entry_id:entry.entryId,revision_no:entry.revisionNo,quote:entry.content};
+const validAnswer=JSON.stringify({mode:'grounded',answer:'검증용 답변',citations:[validCitation]});
 const input=(m=messages,c=context)=>JSON.parse(pure.buildApprovedAnswerInput(m,c));
 test('approved snapshot and transient history are separate data fields',()=>{
  const data=input();assert.deepEqual(Object.keys(data),['latest_message','conversation_context','approved_entries','lexical_search']);
@@ -108,9 +110,11 @@ function harness(options={}){
   assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(init.headers.Authorization,'Bearer '+config.apiKey);assert.equal(init.method,'POST');
   const body=JSON.parse(init.body);requests.push(body);events.push('fetch:'+requests.length);
   assert.equal(body.store,false);assert.equal(body.max_output_tokens,1024);assert.equal(body.model,config.model);assert.ok(!('tools' in body));
-  if(body.text)return Response.json(data(JSON.stringify({intent:'question',proposals:[]})));
-  if(body.stream){const text=options.answerText??'검증용 답변';const frames=[{type:'response.output_text.delta',delta:text},...(options.incomplete?[]:[{type:'response.completed',response:data(text)}])].map(v=>'data: '+JSON.stringify(v)+'\n\n').join('');return new Response(frames,{headers:{'content-type':'text/event-stream'}});}
-  return Response.json(data(options.answerText??'검증용 답변'));
+  if(body.text?.format?.name==='learning_structure_comparison')return Response.json(data(JSON.stringify({intent:'question',proposals:[]})));
+  assert.equal(body.text?.format?.name,'approved_answer');assert.equal(body.text.format.strict,true);assert.deepEqual(body.text.format.schema,pure.APPROVED_ANSWER_OUTPUT_SCHEMA);
+  const answerData=text=>{const result=data(text);if(options.refusal)result.output[0].content=[{type:'refusal',refusal:text}];if(options.multipleParts)result.output[0].content.push({type:'output_text',text:'second part'});return result;};
+  if(body.stream){const text=options.answerText??validAnswer;const frames=[{type:options.refusal?'response.refusal.delta':'response.output_text.delta',delta:text},...(options.incomplete?[]:[{type:'response.completed',response:answerData(options.terminalText??text)}])].map(v=>'data: '+JSON.stringify(v)+'\n\n').join('');return new Response(frames,{headers:{'content-type':'text/event-stream'}});}
+  return Response.json(answerData(options.answerText??validAnswer));
  };
  const api=loader(stubs,mockFetch)('admin-assistant-openai');
  const preferences={clientId,minimumRole:options.minimumRole??'public'};
@@ -118,9 +122,9 @@ function harness(options={}){
 }
 test('actual JSON answer path reads approved data before first reserve, uses two settled calls',async()=>{
  const h=harness();const result=await h.json();assert.equal(result.ok,true);assert.equal(result.persistence.status,'saved');
- assert.equal(h.requests.length,2);assert.deepEqual(JSON.parse(h.requests[0].input).approved_entries,[entry]);assert.equal(h.requests[0].instructions,pure.APPROVED_ANSWER_INSTRUCTIONS);
+ assert.equal(h.requests.length,2);assert.deepEqual(JSON.parse(h.requests[0].input).approved_entries,[entry]);assert.equal(h.requests[0].instructions,pure.APPROVED_ANSWER_INSTRUCTIONS+'\n'+pure.APPROVED_ANSWER_OUTPUT_INSTRUCTIONS);
  assert.ok(h.events.indexOf('read:평일에는?')<h.events.indexOf('reserve:1'));assert.ok(h.events.indexOf('reserve:1')<h.events.indexOf('fetch:1'));assert.ok(h.events.indexOf('finish:1:completed')<h.events.indexOf('reserve:2'));
- assert.equal(h.counts.reads,4);assert.deepEqual(h.saved[0],{userText:'평일에는?',answerText:'검증용 답변',intent:'question',billingId:'request-1',draft:undefined});
+ assert.equal(h.counts.reads,4);assert.deepEqual(h.saved[0],{userText:'평일에는?',answerText:'검증용 답변\n\n[승인 지식 출처 · 원문 일치 확인, 답변 해석은 별도 검증 필요]\n1. '+entry.entryId+' (revision 3)\n'+entry.content,intent:'question',billingId:'request-1',draft:undefined});
  assert.equal(JSON.parse(h.requests[1].input).message,'평일에는?');
 });
 test('actual streaming path preserves SSE and passes history only as untrusted data',async()=>{
@@ -191,4 +195,56 @@ test('same revision content or lexical hints changing still denies release',asyn
 });
 test('new client release verifies bound runtime before delivery',async()=>{
  const good=harness({newClient:true,clientId:'new-client'});assert.equal((await good.json()).ok,true);const denied=harness({newClient:true,clientId:'new-client',bindingDeniedAt:1});assert.equal((await denied.json()).code,'ANSWER_CONTEXT_CHANGED');assert.equal(denied.requests.length,1);assert.equal(denied.saved.length,0);
+});
+
+// Evidence checking is independent of the model's relevance or meaning judgments.
+const render=(v,c=context)=>pure.renderVerifiedAnswer(typeof v==='string'?v:JSON.stringify(v),JSON.stringify(input(messages,c)));
+const ground=(citations=[validCitation],answer='검증용 답변')=>({mode:'grounded',answer,citations});
+test('verified source identity, revision and literal quote are rendered from the original snapshot',()=>{
+ const text=render(ground());assert.match(text,/원문 일치 확인, 답변 해석은 별도 검증 필요/);assert.ok(text.includes(entry.entryId+' (revision 3)'));assert.ok(text.endsWith(entry.content));
+ assert.ok(render(ground([{...validCitation,quote:'평일 오전 9시부터'}]))?.endsWith('평일 오전 9시부터'));
+});
+test('unavailable, stale, wrong case and cross-context citation IDs are rejected',()=>{
+ for(const citation of [{...validCitation,entry_id:ids[1]},{...validCitation,revision_no:2},{...validCitation,revision_no:4},{...validCitation,revision_no:'3'}])assert.equal(render(ground([citation])),null);
+ assert.equal(render(ground(),{snapshot:{entries:[]},search:noSearch}),null);
+});
+test('quote must be literal content, not title, normalization or fabricated text',()=>{
+ for(const quote of [entry.title,'평일 오전 10시부터','평일  오전 9시부터','', '오전 9시부터\0','\ud800'])assert.equal(render(ground([{...validCitation,quote}])),null);
+ const unicode={...entry,content:'가나다'};assert.equal(render(ground([{...validCitation,quote:'가나다'}]),{snapshot:{entries:[unicode]},search:noSearch}),null);
+});
+test('duplicate, empty, oversized and unexpected reference structures fail closed',()=>{
+ for(const citations of [[],[validCitation,validCitation],Array(7).fill(validCitation),[{...validCitation,title:'가짜 제목'}],[{...validCitation,quote:'가'.repeat(501)}],[null]])assert.equal(render(ground(citations)),null);
+ for(const v of [{...ground(),extra:true},{mode:'unknown',answer:'x',citations:[]},{mode:'grounded',answer:'x'},ground([validCitation],'x'.repeat(4001)),ground([validCitation],'\u0001')])assert.equal(render(v),null);
+});
+test('no-source modes require empty citations and visibly distinguish unverified assistance',()=>{
+ const general={mode:'general',answer:'안녕하세요.',citations:[]};assert.match(render(general),/승인 지식 근거 없음/);assert.equal(render({...general,citations:[validCitation]}),null);
+ const insufficient={mode:'insufficient',answer:'',citations:[]};assert.match(render(insufficient,{snapshot:{entries:[]},search:noSearch}),/^현재 승인된 정보만으로는/);assert.equal(render({...insufficient,answer:'invented'}),null);assert.equal(render({...insufficient,citations:[validCitation]}),null);
+});
+test('malformed envelopes and raw provider data do not become answers',()=>{
+ for(const raw of ['plain answer','{','[]','null',' '.repeat(65537)])assert.equal(render(raw),null);
+ assert.equal(pure.renderVerifiedAnswer(validAnswer,'{}'),null);
+ assert.equal(pure.renderVerifiedAnswer(validAnswer,JSON.stringify({...input(),approved_entries:[{...entry,revisionNo:0}]})),null);
+});
+test('invalid evidence in JSON is settled but neither persisted nor retried',async()=>{
+ for(const raw of [JSON.stringify(ground([{...validCitation,revision_no:2}])),JSON.stringify(ground([{...validCitation,quote:'가짜 근거'}])),'raw provider secret']){
+  const h=harness({answerText:raw});const r=await h.json();assert.equal(r.code,'ANSWER_EVIDENCE_INVALID');assert.equal(h.requests.length,1);assert.equal(h.saved.length,0);assert.ok(h.events.includes('finish:1:completed'));assert.doesNotMatch(JSON.stringify(r),/가짜 근거|raw provider secret/);
+ }
+});
+test('invalid evidence in SSE is settled without raw JSON, source or text deltas',async()=>{
+ const h=harness({answerText:JSON.stringify(ground([{...validCitation,quote:'가짜 근거'}]))});const r=await h.stream();const text=await r.response.text();assert.match(text,/ANSWER_EVIDENCE_INVALID/);assert.doesNotMatch(text,/text-delta|text-start|가짜 근거|검증용 답변/);assert.equal(h.requests.length,1);assert.equal(h.saved.length,0);assert.ok(h.events.includes('finish:1:completed'));
+});
+test('terminal SSE output must equal the privately buffered structured answer',async()=>{
+ const h=harness({terminalText:JSON.stringify(ground([validCitation],'다른 응답'))});const r=await h.stream();const text=await r.response.text();assert.match(text,/"type":"error"/);assert.doesNotMatch(text,/text-delta|text-start|다른 응답|검증용 답변/);assert.equal(h.requests.length,1);assert.equal(h.saved.length,0);
+});
+test('JSON and SSE persist only the same rendered answer, not provider JSON',async()=>{
+ const j=harness(),s=harness();const result=await j.json();assert.equal(result.ok,true);const r=await s.stream();const frames=(await r.response.text()).split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));const delta=frames.find(x=>x.type==='text-delta');assert.equal(delta.delta,result.text);assert.equal(j.saved[0].answerText,result.text);assert.equal(s.saved[0].answerText,result.text);assert.doesNotMatch(result.text,/"citations"|"entry_id"/);assert.equal(j.requests.length,2);assert.equal(s.requests.length,2);
+});
+test('empty snapshot can return only a labeled no-source answer or safe insufficient notice, not a verified citation',async()=>{
+ const empty={snapshot:{entries:[]},search:noSearch};const j=harness({context:empty,answerText:JSON.stringify({mode:'insufficient',answer:'',citations:[]})});const r=await j.json();assert.equal(r.ok,true);assert.match(r.text,/현재 승인된 정보만으로는/);assert.equal(j.requests.length,2);const bad=harness({context:empty});assert.equal((await bad.json()).code,'ANSWER_EVIDENCE_INVALID');assert.equal(bad.requests.length,1);assert.equal(bad.saved.length,0);
+});
+test('refusal and multiple provider text parts cannot pass the structured answer boundary',async()=>{
+ for(const options of [{refusal:true},{multipleParts:true}]){const j=harness(options),s=harness(options);assert.equal((await j.json()).code,'AI_INCOMPLETE_RESPONSE');const r=await s.stream();const text=await r.response.text();assert.match(text,/"type":"error"/);assert.doesNotMatch(text,/text-delta|text-start|검증용 답변/);assert.equal(j.saved.length,0);assert.equal(s.saved.length,0);assert.equal(j.requests.length,1);assert.equal(s.requests.length,1);}
+});
+test('general assistance is visibly labeled in both delivery modes and preserves the second classification',async()=>{
+ const options={answerText:JSON.stringify({mode:'general',answer:'안녕하세요.',citations:[]})};const j=harness(options),s=harness(options);const r=await j.json();assert.equal(r.ok,true);assert.match(r.text,/승인 지식 근거 없음/);const sr=await s.stream();const text=await sr.response.text();assert.match(text,/승인 지식 근거 없음/);assert.equal(j.saved[0].answerText,s.saved[0].answerText);assert.equal(j.requests.length,2);assert.equal(s.requests.length,2);
 });

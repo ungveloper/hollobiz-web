@@ -43,3 +43,46 @@ export function buildApprovedAnswerInput(messages:unknown,context:{snapshot:Comp
   if(Buffer.byteLength(payload,"utf8")>MAX_ANSWER_INPUT_BYTES)throw Error("ANSWER_INPUT_TOO_LARGE");
   return payload;
 }
+
+// Provider output is untrusted. A reference proves literal source membership only,
+// not semantic entailment, relevance, completeness or correctness of the answer.
+export const APPROVED_ANSWER_OUTPUT_SCHEMA={
+  type:"object",properties:{
+    mode:{type:"string",enum:["grounded","general","insufficient"]},
+    answer:{type:"string"},
+    citations:{type:"array",items:{type:"object",properties:{entry_id:{type:"string"},revision_no:{type:"integer"},quote:{type:"string"}},required:["entry_id","revision_no","quote"],additionalProperties:false}},
+  },required:["mode","answer","citations"],additionalProperties:false,
+} as const;
+export const APPROVED_ANSWER_OUTPUT_INSTRUCTIONS=[
+  "Return only the requested structured JSON. For business-specific answers use grounded with at least one citation and at most six distinct approved entry IDs. Each quote must be a verbatim contiguous excerpt of that entry's content (not title), at most 500 Unicode characters, preserving all applicable qualifications and negation. Copy the exact entry ID and revision number. Do not invent references or put fabricated sources in answer.",
+  "Use general only for ordinary assistance or explicitly unverified user material, never for claims about approved business facts; citations must be empty. Use insufficient when business evidence is absent, ambiguous or inconsistent; answer must be the empty string and citations empty. The server supplies the insufficient response. Never claim source validation establishes the semantic truth of an answer.",
+].join("\n");
+const exactOutput=(value:unknown,keys:readonly string[]):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
+const cleanOutput=(value:unknown,max:number):value is string=>typeof value==="string"&&value.length<=max&&!!value.trim()&&!/\p{Cs}/u.test(value)&&[...value].every(c=>{const n=c.codePointAt(0)!;return n===9||n===10||n===13||(n>=32&&(n<127||n>159));});
+// The input envelope was constructed from the authorized complete snapshot at admission;
+// the existing two release gates independently reread that identical envelope.
+export function renderVerifiedAnswer(raw:unknown,answerInput:string):string|null {
+  try {
+    if(typeof raw!=="string"||Buffer.byteLength(raw,"utf8")>65536||raw.includes("\0")||/\p{Cs}/u.test(raw))return null;
+    const payload:unknown=JSON.parse(answerInput);
+    if(!exactOutput(payload,["latest_message","conversation_context","approved_entries","lexical_search"]))return null;
+    const {entries}=makeComparisonSnapshot(payload.approved_entries);
+    const value:unknown=JSON.parse(raw);
+    if(!exactOutput(value,["mode","answer","citations"])||!Array.isArray(value.citations)||value.citations.length>6)return null;
+    if(value.mode==="insufficient")return value.answer===""&&value.citations.length===0?"현재 승인된 정보만으로는 질문에 대한 답변을 확인할 수 없습니다. 필요한 조건이나 대상을 알려 주세요.":null;
+    if(!cleanOutput(value.answer,4000))return null;
+    if(value.mode==="general")return value.citations.length===0?value.answer+"\n\n[승인 지식 근거 없음 · 일반 답변 또는 미검증 정보]":null;
+    if(value.mode!=="grounded"||value.citations.length===0)return null;
+    const seen=new Set<string>(),sources:string[]=[];
+    for(const citation of value.citations as unknown[]){
+      if(!exactOutput(citation,["entry_id","revision_no","quote"])||typeof citation.entry_id!=="string"||seen.has(citation.entry_id)||!Number.isSafeInteger(citation.revision_no)||!cleanOutput(citation.quote,1000)||[...citation.quote].length>500)return null;
+      const source=entries.find(e=>e.entryId===citation.entry_id&&e.revisionNo===citation.revision_no);
+      if(!source||!source.content.includes(citation.quote))return null;
+      seen.add(source.entryId);
+      // Use only server-validated source identity and literal content, not a model-provided title or link.
+      sources.push(`${sources.length+1}. ${source.entryId} (revision ${source.revisionNo})\n${citation.quote}`);
+    }
+    const rendered=value.answer+"\n\n[승인 지식 출처 · 원문 일치 확인, 답변 해석은 별도 검증 필요]\n"+sources.join("\n\n");
+    return cleanOutput(rendered,8000)&&Buffer.byteLength(rendered,"utf8")<=65536?rendered:null;
+  }catch{return null;}
+}

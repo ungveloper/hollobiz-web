@@ -4,12 +4,13 @@ import type { BillingOutcome, BillingRequest } from "@/app/_lib/admin-billing-le
 import { admitConversationTurn, persistAdminConversation, verifyApprovedAnswerRelease, type ConversationRequest, type ConversationPersistence } from "@/app/_lib/admin-conversation-turn";
 import { ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import type { AdminAssistantPreferences } from "@/app/_lib/admin-assistant-preferences";
-import { ANSWER_MAX_MESSAGE_LENGTH, APPROVED_ANSWER_INSTRUCTIONS, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
+import { ANSWER_MAX_MESSAGE_LENGTH, APPROVED_ANSWER_INSTRUCTIONS, APPROVED_ANSWER_OUTPUT_SCHEMA, APPROVED_ANSWER_OUTPUT_INSTRUCTIONS, renderVerifiedAnswer, parseAnswerMessages, type AnswerMessage } from "@/app/_lib/approved-answer-context";
 
 export const ADMIN_ASSISTANT_MAX_MESSAGE_LENGTH = ANSWER_MAX_MESSAGE_LENGTH;
 const REQUEST_TIMEOUT_MS = 60_000;
 
-const instructions = APPROVED_ANSWER_INSTRUCTIONS;
+const instructions = APPROVED_ANSWER_INSTRUCTIONS + "\n" + APPROVED_ANSWER_OUTPUT_INSTRUCTIONS;
+const outputFormat={format:{type:"json_schema",name:"approved_answer",strict:true,schema:APPROVED_ANSWER_OUTPUT_SCHEMA}} as const;
 const MAX_RELEASE_BYTES = 65536;
 function releasableText(text:string) {return !!text.trim()&&Buffer.byteLength(text,"utf8")<=MAX_RELEASE_BYTES&&!text.includes("\0")&&!/\p{Cs}/u.test(text);}
 
@@ -20,6 +21,21 @@ type Success = { ok: true; billingRequestId: string; text: string; model: string
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
+}
+
+// Accept a single completed assistant output_text, never refusal or mixed output.
+function structuredProviderText(data:Record<string,unknown>):string|null {
+  if(!Array.isArray(data.output))return null;
+  let text:string|null=null;
+  for(const item of data.output){
+    const output=record(item);
+    if(output?.type==="reasoning")continue;
+    if(output?.type!=="message"||output.role!=="assistant"||!Array.isArray(output.content)||output.content.length!==1||text!==null)return null;
+    const part=record(output.content[0]);
+    if(part?.type!=="output_text"||typeof part.text!=="string")return null;
+    text=part.text;
+  }
+  return text;
 }
 
 function parseUsage(value: unknown): Usage | null {
@@ -82,6 +98,7 @@ export async function generateAdminAssistantReply(
       body: JSON.stringify({
         model: config.model,
         instructions,
+        text: outputFormat,
         input: context.answerInput,
         max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
@@ -104,20 +121,11 @@ export async function generateAdminAssistantReply(
     if (!data || data.status !== "completed" || !Array.isArray(data.output)) {
       return await billingFailure(billing, outcome, { ok: false, status: 502, code: "AI_INCOMPLETE_RESPONSE" });
     }
-    const parts: string[] = [];
-    for (const item of data.output) {
-      const output = record(item);
-      if (output?.type !== "message" || output.role !== "assistant" || !Array.isArray(output.content)) continue;
-      for (const entry of output.content) {
-        const part = record(entry);
-        if (part?.type === "output_text" && typeof part.text === "string") parts.push(part.text);
-        if (part?.type === "refusal" && typeof part.refusal === "string") parts.push(part.refusal);
-      }
-    }
-    const text = parts.join("\n");
-    if (!text.trim()) return await billingFailure(billing, outcome, { ok: false, status: 502, code: "AI_EMPTY_RESPONSE" });
+    const raw = structuredProviderText(data);
     if (!await billing.finish(outcome)) return BILLING_FINISH_FAILURE;
-    if (!releasableText(text)) return {ok:false,status:502,code:"AI_INCOMPLETE_RESPONSE"};
+    if (!raw || !releasableText(raw)) return {ok:false,status:502,code:"AI_INCOMPLETE_RESPONSE"};
+    const text=renderVerifiedAnswer(raw,context.answerInput);
+    if(text===null)return {ok:false,status:502,code:"ANSWER_EVIDENCE_INVALID"};
     const beforeSave=await verifyApprovedAnswerRelease(context,signal);
     if(beforeSave)return beforeSave;
     const persistence = await persistAdminConversation(context,message,text,billing.requestId,signal);
@@ -177,6 +185,7 @@ export async function streamAdminAssistantReply(
       body: JSON.stringify({
         model: config.model,
         instructions,
+        text: outputFormat,
         input: context.answerInput,
         max_output_tokens: ADMIN_ASSISTANT_MAX_OUTPUT_TOKENS,
         service_tier: "default",
@@ -207,6 +216,7 @@ export async function streamAdminAssistantReply(
         let hasText = false;
         let savedText = "";
         let oversizedText = false;
+        let refusal = false;
         let completed = false;
         let streamFailed = false;
         let streamError = STREAM_ERROR;
@@ -234,6 +244,7 @@ export async function streamAdminAssistantReply(
           }
           if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
             if (typeof event.delta !== "string") throw new Error("Invalid text delta");
+            if(event.type === "response.refusal.delta")refusal=true;
             if (!event.delta) return;
             // Buffer privately until the terminal billing and release checks succeed.
             if (event.delta.trim()) hasText = true;
@@ -247,7 +258,10 @@ export async function streamAdminAssistantReply(
             outcome = providerOutcome(provider);
             if (result?.status !== "completed" || !hasText) throw new Error("Empty or incomplete response");
             if (!await billing.finish(outcome)) throw new Error("Billing finalization failed");
-            if (oversizedText||!releasableText(savedText)) throw new Error("Invalid buffered answer");
+            if (refusal||oversizedText||!releasableText(savedText)||structuredProviderText(result)!==savedText) throw new Error("Invalid buffered answer");
+            const verified=renderVerifiedAnswer(savedText,context.answerInput);
+            if(verified===null){streamError="ANSWER_EVIDENCE_INVALID";throw Error("Answer evidence denied");}
+            savedText=verified;
             const releaseSignal=AbortSignal.any([signal,cancellation.signal]);
             const beforeSave=await verifyApprovedAnswerRelease(context,releaseSignal);
             if(beforeSave){streamError=beforeSave.code;throw Error("Answer release denied");}
