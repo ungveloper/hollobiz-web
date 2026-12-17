@@ -19,16 +19,21 @@ export async function createClientAuth(writable = false) {
     },
   });
 }
-export async function getClientAccess(client?: NonNullable<Awaited<ReturnType<typeof createClientAuth>>>, claim = false) {
+export async function getClientAccessIdentity(client?: NonNullable<Awaited<ReturnType<typeof createClientAuth>>>, claim = false) {
   const config = getClientAuthConfig();
   const supabase = client ?? await createClientAuth();
   if (!config || !supabase) return null;
   const { data, error } = await supabase.auth.getUser();
   const user = data.user;
-  if (error || !user || user.is_anonymous || !user.email_confirmed_at || !user.email || user.email.trim().toLowerCase() === config.email || user.app_metadata.provider !== "google") return null;
+  if (error || !user || typeof user.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(user.id) || user.is_anonymous || !user.email_confirmed_at || !user.email || user.email.trim().toLowerCase() === config.email || user.app_metadata.provider !== "google") return null;
   const result = await supabase.rpc("hollobiz_client_access_v1", { p_claim: claim });
   const memberships = result.error ? null : parseClientAccess(result.data);
-  return memberships ? { email: user.email, memberships } : null;
+  return memberships ? { userId: user.id, email: user.email, memberships } : null;
+}
+// Preserve the existing page, callback and user-management response shape.
+export async function getClientAccess(client?: NonNullable<Awaited<ReturnType<typeof createClientAuth>>>, claim = false) {
+  const access = await getClientAccessIdentity(client, claim);
+  return access ? { email: access.email, memberships: access.memberships } : null;
 }
 export async function startClientLogin() {
   const config = getClientAuthConfig();

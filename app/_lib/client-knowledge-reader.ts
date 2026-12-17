@@ -125,9 +125,15 @@ export async function readLearningComparisonSnapshot(config:KnowledgeReader) {
   });
 }
 
-// Root answer and classification only. Caller holds the central lock, verifies live root
-// and binds credentials to the selected tenant. Never accept a browser role.
+// Root-only entry point retains the original owner scope and signature.
 export async function readLearningComparisonContext(config:KnowledgeReader,input:string) {
+  return readRoleScopedLearningContext(config,"owner",input);
+}
+
+// Trusted server caller only. Both RPCs use the SAME live-authorized role.
+// No default, browser authority, or fallback to owner. Keep a complete bounded snapshot.
+export async function readRoleScopedLearningContext(config:KnowledgeReader,role:ClientMembership["role"],input:string) {
+  if(!validRole(role)||!validKnowledgeClientId(config.id))throw Error("KNOWLEDGE_INVALID_INPUT");
   return withKnowledgeReader(config,async sql=>{
     const [check]=await sql<{allowed:boolean}[]>`select count(*)=2
       and coalesce(bool_and(p.prosecdef and p.provolatile='s' and r.rolname=${config.id+"_knowledge_exec"}
@@ -138,12 +144,12 @@ export async function readLearningComparisonContext(config:KnowledgeReader,input
       from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.search_learning_candidates_v1(text,text,text,integer)'))`;
     if(check?.allowed!==true)throw Error("LEARNING_SEARCH_ROLE_INVALID");
     // Preserve v3 bounds and UUID ordering. Never replace this read with a candidate subset.
-    const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${null}::uuid,${MAX_COMPARISON_ENTRIES+1}) order by entry_id`;
+    const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${role},${null}::uuid,${MAX_COMPARISON_ENTRIES+1}) order by entry_id`;
     const snapshot=makeComparisonSnapshot(parseApprovedKnowledge(rows,null,MAX_COMPARISON_ENTRIES+1));
     let search:LearningSearchResult={status:"not_queried",coverage:"candidate_only"};
     // Never cut off a long message or misrepresent it as a no-match query.
     if(searchQueryEligible(input)){
-      const result=await sql<{result:unknown}[]>`select ai_knowledge.search_learning_candidates_v1(${config.id},${"owner"},${input},${LEARNING_SEARCH_LIMIT}) as result`;
+      const result=await sql<{result:unknown}[]>`select ai_knowledge.search_learning_candidates_v1(${config.id},${role},${input},${LEARNING_SEARCH_LIMIT}) as result`;
       if(result.length!==1)throw Error("LEARNING_SEARCH_INVALID_RESULT");
       search=parseLearningSearchResult(result[0].result,LEARNING_SEARCH_LIMIT);
     }
