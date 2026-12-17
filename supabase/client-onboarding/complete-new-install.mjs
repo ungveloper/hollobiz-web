@@ -38,6 +38,7 @@ export function completeNewInstall(base,id,knowledgeHash) {
   const learningScope=body(read('./knowledge-v1/14-learning-scope.sql'));
   const learningReview=body(read('./knowledge-v1/15-learning-review.sql'));
   const learningContext=body(read('./knowledge-v1/16-learning-context.sql'));
+  const answerCandidates=body(read('./knowledge-v1/17-answer-candidates.sql'));
   const roles=['_billing_writer','_billing_executor','_budget_manager','_budget_executor',newInspectorSuffix].map(x=>`'${id}${x}'`).join(',');
   const final=`do $$\nbegin
  if (select count(*) from pg_roles where rolname in (${roles}) and not (rolcanlogin or rolsuper or rolcreatedb or rolcreaterole or rolinherit or rolreplication or rolbypassrls))<>5
@@ -47,7 +48,7 @@ export function completeNewInstall(base,id,knowledgeHash) {
  then raise exception 'STOP: fresh installation postcondition'; end if;
 end; $$;\ncommit;\nselect '${id}' as client_id,'STEP 04-02B-2B NEW INSTALL SQL PASS' as result,3 as billing_tables,15 as knowledge_tables,0 as request_count,'NOLOGIN' as writer_state,'NOLOGIN' as manager_state;\n`;
   if(base.split('\ncommit;\n').length!==2)throw Error('Unexpected base SQL wrapper');
-  const sql=base.split('\ncommit;\n')[0]+'\n'+(budget+inspect+readBoundary+conversationStorage+learningCatalog+learningDrafts+learningAccess+learningComparison+learningIdentity+learningSearch+learningPendingGuard+learningScope+learningReview+learningContext).replaceAll('__CLIENT_ID__',id)+final;
+  const sql=base.split('\ncommit;\n')[0]+'\n'+(budget+inspect+readBoundary+conversationStorage+learningCatalog+learningDrafts+learningAccess+learningComparison+learningIdentity+learningSearch+learningPendingGuard+learningScope+learningReview+learningContext+answerCandidates).replaceAll('__CLIENT_ID__',id)+final;
   if(/__CLIENT_ID__|__SCRAM_VERIFIER__|__KNOWLEDGE_HASH__/.test(sql)||/^commit;/gm.test(sql.slice(0,sql.lastIndexOf('\ncommit;\n'))))throw Error('Unexpected SQL placeholder or transaction');
   return sql.replace('-- HOLLOBIZ STEP 04-02A | NEW |','-- HOLLOBIZ STEP 04-02B-2B | NEW |');
 }

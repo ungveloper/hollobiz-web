@@ -1,4 +1,5 @@
 import "server-only";
+import { makeAnswerCandidateContext } from "@/app/_lib/answer-candidate-context";
 import { X509Certificate } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -154,5 +155,33 @@ export async function readRoleScopedLearningContext(config:KnowledgeReader,role:
       search=parseLearningSearchResult(result[0].result,LEARNING_SEARCH_LIMIT);
     }
     return {snapshot,search:bindSearchToSnapshot(search,snapshot.entries)};
+  },true);
+}
+
+// STEP 05F-3A: internal foundation only; NOT used for learning comparison or
+// answer admission yet. Caller must hold runtime lock and derive role from live
+// authorization. Search IDs and their current contents share ONE read snapshot.
+export async function readAnswerCandidateContext(config:KnowledgeReader,role:ClientMembership["role"],input:string) {
+  if(!validRole(role)||!validKnowledgeClientId(config.id)||typeof input!=="string")throw Error("KNOWLEDGE_INVALID_INPUT");
+  return withKnowledgeReader(config,async sql=>{
+    const [check]=await sql<{allowed:boolean}[]>`select count(*)=2
+      and coalesce(bool_and(p.prosecdef and p.provolatile='s' and r.rolname=${config.id+"_knowledge_exec"}
+      and 'row_security=on'=any(p.proconfig)
+      and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls)
+      and has_function_privilege(current_user,p.oid,'EXECUTE')
+      and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and a.grantee not in (p.proowner,(select oid from pg_roles where rolname=current_user)))
+      and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_function_privilege(a.oid,p.oid,'EXECUTE'))),false) as allowed
+      from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.read_answer_candidates_v1(text,text,uuid[])'),to_regprocedure('ai_knowledge.search_learning_candidates_v1(text,text,text,integer)'))`;
+    if(check?.allowed!==true)throw Error("ANSWER_CANDIDATE_ROLE_INVALID");
+    if(!searchQueryEligible(input))return makeAnswerCandidateContext({status:"not_queried",coverage:"candidate_only"},[]);
+    const result=await sql<{result:unknown}[]>`select ai_knowledge.search_learning_candidates_v1(${config.id},${role},${input},${LEARNING_SEARCH_LIMIT}) as result`;
+    if(result.length!==1)throw Error("LEARNING_SEARCH_INVALID_RESULT");
+    const search=parseLearningSearchResult(result[0].result,LEARNING_SEARCH_LIMIT);
+    if(search.status!=="ok")return makeAnswerCandidateContext(search,[]);
+    const ids=search.candidates.map(c=>c.entryId);
+    // Explicit text -> jsonb to avoid postgres.js JSON string double serialization.
+    // SQL validates the bounded ID array; server verifies EVERY returned ID/revision.
+    const rows=await sql`select entry_id,revision_no,title,content from ai_knowledge.read_answer_candidates_v1(${config.id},${role},array(select jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb)::uuid)) order by entry_id`;
+    return makeAnswerCandidateContext(search,parseApprovedKnowledge(rows,null,LEARNING_SEARCH_LIMIT));
   },true);
 }
