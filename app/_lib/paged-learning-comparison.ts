@@ -11,7 +11,11 @@ export const MAX_PAGED_LEARNING_BYTES=65536;
 export type PagedLearningSnapshot={coverage:"complete_paginated";approvedEntries:ComparisonEntry[];snapshotFingerprint:string};
 type ReadPage=(after:string|null,limit:number)=>Promise<unknown>;
 const invalid=():never=>{throw Error("PAGED_LEARNING_INVALID");};
-const tooLarge=():never=>{throw Error("PAGED_LEARNING_TOO_LARGE");};
+// A local, validated collector limit is distinct from a database error string.
+export class PagedLearningOverflow extends Error {
+  constructor(){super("PAGED_LEARNING_TOO_LARGE");}
+}
+const tooLarge=():never=>{throw new PagedLearningOverflow();};
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const text=(v:unknown):v is string=>typeof v==="string"&&!!v.trim()&&!v.includes("\0")&&!/\p{Cs}/u.test(v);
 const exact=(v:unknown,keys:readonly string[]):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));

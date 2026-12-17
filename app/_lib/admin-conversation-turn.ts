@@ -6,6 +6,7 @@ import { runtimeFingerprint } from "@/app/_lib/new-client-binding";
 import { getClientOpenAIConfig } from "@/app/_lib/client-infrastructure";
 import { checkConversationWriter, makeConversationTurn, resolveConversationWriter, sameConversationWriter, saveCompletedConversation, type ConversationWriter, type ConversationTurn } from "@/app/_lib/client-conversation-writer";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
+import { PagedLearningOverflow } from "@/app/_lib/paged-learning-comparison";
 import type { LearningCatalog } from "@/app/_lib/learning-structure";
 import { learningPlanEntries, type LearningPlanSnapshot } from "@/app/_lib/learning-comparison";
 import { LEARNING_COMPARISON_PLAN_INSTRUCTIONS, LEARNING_COMPARISON_PLAN_SCHEMA, parseComparedLearningPlan, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
@@ -82,11 +83,12 @@ export async function verifyApprovedAnswerRelease(ctx:Context,signal:AbortSignal
 const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
 // Classification is a distinct, fully reserved and settled provider request. No retry, no fallback.
 // A denial or failed classification leaves the completed answer eligible for unclassified storage.
-type Classification = {intent:StoredConversationIntent;draft?:{plan:ComparedLearningPlan;billingId:string;reader:KnowledgeReader;snapshot:LearningPlanSnapshot;catalog:LearningCatalog}};
+type Classification = {intent:StoredConversationIntent;overflowReader?:KnowledgeReader;draft?:{plan:ComparedLearningPlan;billingId:string;reader:KnowledgeReader;snapshot:LearningPlanSnapshot;catalog:LearningCatalog}};
 async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Classification> {
   const unclassified:Classification={intent:"unclassified"};
   if(signal.aborted)return unclassified;
   let catalog:LearningCatalog|undefined,reader:KnowledgeReader|undefined,snapshot:LearningPlanSnapshot|undefined,search:LearningSearchResult|undefined;
+  let overflow=false;
   const start=await admitAdminAssistant(ctx.id,ctx.actor,"json",signal,async(config,runtime)=>{
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
@@ -98,20 +100,31 @@ async function classify(ctx:Context,input:string,signal:AbortSignal):Promise<Cla
       try {const context=await readLearningComparisonContext(candidate,input);snapshot=context.snapshot;search=context.search;}
       catch(error){
         if(signal.aborted||!(error instanceof Error)||!(error.message==="LEARNING_COMPARISON_TOO_LARGE"||error.message==="KNOWLEDGE_RESULT_TOO_LARGE"))throw error;
-        const expanded=await readPagedLearningComparisonContext(candidate,input,signal);
-        // Use the catalog, search and complete pages from the SAME read transaction.
-        if(expanded.snapshot.coverage!=="complete_paginated")throw Error("PAGED_LEARNING_INVALID");
-        learningPlanEntries(expanded.snapshot);
-        snapshot=expanded.snapshot;catalog=expanded.catalog;search=expanded.search;
+        let expanded:Awaited<ReturnType<typeof readPagedLearningComparisonContext>>|undefined;
+        try {expanded=await readPagedLearningComparisonContext(candidate,input,signal);}
+        catch(pagedError){
+          if(!(pagedError instanceof PagedLearningOverflow)||signal.aborted)throw pagedError;
+          overflow=true;
+        }
+        if(expanded){
+          // Use the catalog, search and complete pages from the SAME read transaction.
+          if(expanded.snapshot.coverage!=="complete_paginated")throw Error("PAGED_LEARNING_INVALID");
+          learningPlanEntries(expanded.snapshot);
+          snapshot=expanded.snapshot;catalog=expanded.catalog;search=expanded.search;
+        }
       }
       reader=candidate;
     }catch{return fail(503,"KNOWLEDGE_UNAVAILABLE");}
     if(signal.aborted)return fail(408,"REQUEST_ABORTED");
     if(!await ctx.request.verifyRoot())return fail(401,"UNAUTHORIZED");
     if(!sameConversationWriter(candidate,resolveKnowledgeReader(ctx.id))||!matches(ctx,config,runtime))return fail(409,"CONNECTION_REVERIFY_REQUIRED");
+    if(overflow)return fail(409,"LEARNING_REVIEW_OVERFLOW");
     return null;
   });
-  if(!start.ok)return unclassified;
+  if(!start.ok){
+    if(overflow&&reader&&!signal.aborted&&start.code==="LEARNING_REVIEW_OVERFLOW")return {intent:"review_overflow",overflowReader:reader};
+    return unclassified;
+  }
   if(!catalog||!reader||!snapshot||!search){await start.billing.finish({status:"failed",reason:"CLASSIFIER_CATALOG_MISSING"});return unclassified;}
   let outcome:BillingOutcome={status:"unknown",reason:"CLASSIFIER_RESULT_UNKNOWN"};
   let plan:ComparedLearningPlan|null=null;
@@ -155,8 +168,9 @@ export async function persistAdminConversation(ctx:Context,input:string,output:s
       if(runtime){const [row]=await sql<{allowed:boolean}[]>`select platform.authorize_new_client_budget_v1(${ctx.id},${ctx.actor}::uuid,${runtime.project},${runtime.model},${ctx.fingerprint}) as allowed`;if(row?.allowed!==true)return notSaved();}
       if(signal.aborted||!await ctx.request.verifyRoot())return notSaved();
       if(classified.draft&&!sameConversationWriter(classified.draft.reader,resolveKnowledgeReader(ctx.id)))return notSaved();
+      if(intent==="review_overflow"&&(!classified.overflowReader||classified.draft||!sameConversationWriter(classified.overflowReader,resolveKnowledgeReader(ctx.id))))return notSaved();
       const saved=await saveCompletedConversation(ctx.writer,ctx.actor,ctx.turn,input,output,intent,billingId,classified.draft);
-      return {status:saved==="REVIEW_REQUIRED"?"review_required":"saved",intent,conversationToken:ctx.turn.token};
+      return {status:saved==="REVIEW_REQUIRED"||intent==="review_overflow"?"review_required":"saved",intent,conversationToken:ctx.turn.token};
     });
   }catch{return notSaved();}
 }

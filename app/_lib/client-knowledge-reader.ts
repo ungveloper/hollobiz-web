@@ -1,5 +1,5 @@
 import "server-only";
-import { assertPagedLearningNotAborted, collectPagedLearningSnapshot } from "@/app/_lib/paged-learning-comparison";
+import { assertPagedLearningNotAborted, collectPagedLearningSnapshot, PagedLearningOverflow } from "@/app/_lib/paged-learning-comparison";
 import { makeAnswerCandidateContext } from "@/app/_lib/answer-candidate-context";
 import { X509Certificate } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -205,10 +205,18 @@ export async function readPagedLearningComparisonContext(config:KnowledgeReader,
       and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and a.grantee not in (p.proowner,(select oid from pg_roles where rolname=current_user)) and not (p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.read_learning_catalog_v1(text,text)')) and a.grantee=(select oid from pg_roles where rolname=${config.id+"_conv_exec"})))),false) as allowed
       from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid in (to_regprocedure('ai_knowledge.read_approved_entries_v1(text,text,uuid,integer)'),to_regprocedure('ai_knowledge.read_learning_catalog_v1(text,text)'),to_regprocedure('ai_knowledge.search_learning_candidates_v1(text,text,text,integer)'))`;
     if(check?.allowed!==true)throw Error("PAGED_LEARNING_ROLE_INVALID");
-    const snapshot=await collectPagedLearningSnapshot(async(after,limit)=>{
-      const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${after}::uuid,${limit}) order by entry_id`;
-      return parseApprovedKnowledge(rows,after,limit);
-    },signal);
+    let snapshot:Awaited<ReturnType<typeof collectPagedLearningSnapshot>>;
+    try {
+      snapshot=await collectPagedLearningSnapshot(async(after,limit)=>{
+        const rows=await sql`select entry_id,revision_no,title,case when octet_length(content)<=65536 then content else null end as content from ai_knowledge.read_approved_entries_v1(${config.id},${"owner"},${after}::uuid,${limit}) order by entry_id`;
+        return parseApprovedKnowledge(rows,after,limit);
+      },signal);
+    }catch(error){
+      // Only the local collector's validated bound may survive a successful
+      // read-only COMMIT. SQL errors and uncertain completion stay failures.
+      if(error instanceof PagedLearningOverflow){assertPagedLearningNotAborted(signal);return error;}
+      throw error;
+    }
     assertPagedLearningNotAborted(signal);
     const catalogs=await sql<{catalog:unknown}[]>`select ai_knowledge.read_learning_catalog_v1(${config.id},${"owner"}) as catalog`;
     if(catalogs.length!==1)throw Error("LEARNING_CATALOG_INVALID");
@@ -224,5 +232,6 @@ export async function readPagedLearningComparisonContext(config:KnowledgeReader,
     return {snapshot,catalog,search:bindSearchToSnapshot(search,snapshot.approvedEntries)};
   },true);
   assertPagedLearningNotAborted(signal);
+  if(result instanceof PagedLearningOverflow)throw result;
   return result;
 }

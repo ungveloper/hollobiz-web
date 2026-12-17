@@ -3,7 +3,8 @@ import "server-only";
 // Future provider output is data, never authorization or a knowledge mutation.
 export const CONVERSATION_INTENTS = ["general", "question", "learning", "mixed", "uncertain"] as const;
 export type ConversationIntent = (typeof CONVERSATION_INTENTS)[number];
-export type StoredConversationIntent = ConversationIntent | "unclassified";
+// Server-only storage marker; never part of the provider intent enum.
+export type StoredConversationIntent = ConversationIntent | "unclassified" | "review_overflow";
 
 export const CONVERSATION_INTENT_SCHEMA = {
   type: "object",

@@ -82,7 +82,10 @@ export function useAdminAssistantChat() {
     onFinish: ({message}) => {
       const p=persistenceOf(message.metadata);
       if(p?.status === "not_saved") toast.add({type:"error",title:"답변은 완료되었지만 대화 저장을 확인하지 못했습니다.",description:"같은 답변을 다시 요청하지 말고 연결 상태를 확인해 주세요."});
-      if(p?.status === "review_required") toast.add({type:"warning",title:"학습 정보에 관리자 검토가 필요합니다.",description:"대화와 검토 요청은 저장되었지만 승인된 정보에는 반영되지 않았습니다."});
+      if(p?.status === "review_required") {
+        if("intent" in p && p.intent === "review_overflow") toast.add({type:"warning",title:"전체 지식 비교 한도를 초과했습니다.",description:"입력 원문과 대화가 검토 대상으로 저장되었습니다. 학습 분류 및 승인된 정보 변경은 하지 않았습니다."});
+        else toast.add({type:"warning",title:"학습 정보에 관리자 검토가 필요합니다.",description:"대화와 검토 요청은 저장되었지만 승인된 정보에는 반영되지 않았습니다."});
+      }
     },
     onError: (error) => {
       toast.add({
