@@ -17,7 +17,10 @@ function projectRef(value: string | undefined) {
   return /^https:\/\/([a-z0-9]+)\.supabase\.co\/?$/.exec(value?.trim() ?? "")?.[1];
 }
 
-export function createClientBillingConnection(clientId: AdminClientId) {
+export type LegacyBillingBinding = Readonly<{id:AdminClientId;project:string;host:string;username:string;password:string;ca:string}>;
+// Resolve once for customer admission; the settlement must use the reserved tenant,
+// even if the environment or authorization changes during provider generation.
+export function resolveLegacyBillingBinding(clientId: AdminClientId): LegacyBillingBinding {
   if (clientId !== "hollobiz" && clientId !== "cheongmaek") throw new Error("DB_CONFIG_INVALID");
   try {
     const refs = {
@@ -55,19 +58,23 @@ export function createClientBillingConnection(clientId: AdminClientId) {
       throw new Error("Invalid CA certificate");
     }
     const host = uri.hostname;
-    // Pass explicit parameters, not the URI: libpq SSL query parameters must not
-    // override the verified CA or weaken Node TLS hostname validation.
-    return postgres({
-      host, port: 5432, database: "postgres", username: uri.username, password,
-      ssl: {
-        ca, rejectUnauthorized: true, servername: host,
-        checkServerIdentity: (_name: string, peer: PeerCertificate) => checkServerIdentity(host, peer),
-      },
-      max: 1, connect_timeout: 10, idle_timeout: 5, prepare: false, fetch_types: false,
-      onnotice: () => undefined,
-    });
+    return {id:clientId,project:refs[clientId]!,host,username:uri.username,password,ca};
   } catch {
     // URL parsing and filesystem errors can contain private configuration.
     throw new Error("DB_CONFIG_INVALID");
   }
+}
+
+// Trusted server-only binding, derived by the resolver, never browser input.
+export function createBoundClientBillingConnection(config:LegacyBillingBinding) {
+  try {
+  const {id,project,host,username,password,ca}=config;
+  if((id!=="hollobiz"&&id!=="cheongmaek")||username!==id+"_billing_writer."+project)throw Error("DB_CONFIG_INVALID");
+  return postgres({host,port:5432,database:"postgres",username,password,
+    ssl:{ca,rejectUnauthorized:true,servername:host,checkServerIdentity:(_name:string,peer:PeerCertificate)=>checkServerIdentity(host,peer)},
+    max:1,connect_timeout:10,idle_timeout:5,prepare:false,fetch_types:false,onnotice:()=>undefined});
+  } catch { throw Error("DB_CONFIG_INVALID"); }
+}
+export function createClientBillingConnection(clientId:AdminClientId) {
+  return createBoundClientBillingConnection(resolveLegacyBillingBinding(clientId));
 }

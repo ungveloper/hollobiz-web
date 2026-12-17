@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { createClientBillingConnection } from "@/app/_lib/client-billing-db";
+import { createClientBillingConnection, createBoundClientBillingConnection, type LegacyBillingBinding } from "@/app/_lib/client-billing-db";
 import { estimateAdminRequestReservation, estimateOpenAIResponseCost } from "@/app/_lib/openai-pricing";
 import { isBudgetClient } from "@/app/_lib/client-budget-input";
 import { createNewClientRuntimeConnection, type NewClientRuntime } from "@/app/_lib/new-client-runtime";
@@ -16,9 +16,10 @@ export type BillingOutcome = {
 
 // Each write has its own short transaction. Never keep a DB transaction open
 // while waiting for OpenAI. Revalidate the actual restricted role and active RLS.
-async function writeBilling<T>(clientId: string, work: (sql: BillingSql) => Promise<T>, runtime?: NewClientRuntime): Promise<T> {
+async function writeBilling<T>(clientId: string, work: (sql: BillingSql) => Promise<T>, runtime?: NewClientRuntime, legacyBinding?:LegacyBillingBinding): Promise<T> {
   if (runtime ? runtime.id !== clientId || isBudgetClient(clientId) : !isBudgetClient(clientId)) throw Error("DB_CONFIG_INVALID");
-  const db = runtime ? createNewClientRuntimeConnection(runtime,"writer") : isBudgetClient(clientId) ? createClientBillingConnection(clientId) : (()=>{throw Error("DB_CONFIG_INVALID")})();
+  if(legacyBinding&&(runtime||legacyBinding.id!==clientId||!isBudgetClient(clientId)))throw Error("DB_CONFIG_INVALID");
+  const db = runtime ? createNewClientRuntimeConnection(runtime,"writer") : legacyBinding ? createBoundClientBillingConnection(legacyBinding) : isBudgetClient(clientId) ? createClientBillingConnection(clientId) : (()=>{throw Error("DB_CONFIG_INVALID")})();
   const deadline = setTimeout(() => { void db.end({ timeout: 0 }).catch(() => undefined); }, 25_000);
   try {
     const sql = await db.reserve();
@@ -145,12 +146,12 @@ export type BillingStartResult = { ok: true; billing: BillingRequest } |
   { ok: false; code: BudgetDenial | "BILLING_START_FAILED" | "BUDGET_MODEL_UNSUPPORTED" };
 
 export async function startAdminBillingRequest(clientId: string, actorUserId: string,
-  mode: "json" | "stream", model: string, runtime?:NewClientRuntime): Promise<BillingStartResult> {
+  mode: "json" | "stream", model: string, runtime?:NewClientRuntime, legacyBinding?:LegacyBillingBinding): Promise<BillingStartResult> {
   const amount = estimateAdminRequestReservation(model);
   if (amount === null) return { ok: false, code: "BUDGET_MODEL_UNSUPPORTED" };
   const requestId = randomUUID();
   try {
-    const decision = await writeBilling(clientId, sql => reserveBillingRow(sql, requestId, clientId, actorUserId, mode, model, amount), runtime);
+    const decision = await writeBilling(clientId, sql => reserveBillingRow(sql, requestId, clientId, actorUserId, mode, model, amount), runtime, legacyBinding);
     if (decision !== "RESERVED") return { ok: false, code: decision };
   } catch (error) {
     // A lost commit acknowledgment must never trigger a provider request.
@@ -167,7 +168,7 @@ export async function startAdminBillingRequest(clientId: string, actorUserId: st
           // and budget updates. No lock is held while the provider is running.
           await lockBillingBudget(sql, clientId);
           await finalizeBillingRow(sql, requestId, clientId, outcome);
-        }, runtime);
+        }, runtime, legacyBinding);
         return true;
       } catch (error) {
         // Keep the reservation held on uncertain settlement. No provider retry.
