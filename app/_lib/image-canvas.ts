@@ -1,0 +1,133 @@
+"use client";
+
+// STEP 08-1: 브라우저 안에서만 이미지를 읽고 그리고 저장한다(서버 전송 없음).
+import {
+  checkImageFile,
+  checkImageSize,
+  type CropRect,
+  type ImageOutputType,
+} from "@/app/_lib/image-tools";
+
+export type LoadedImage = {
+  file: File;
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+};
+
+export type LoadResult =
+  | { ok: true; image: LoadedImage }
+  | { ok: false; message: string };
+
+export async function loadImageFile(file: File): Promise<LoadResult> {
+  const fileCheck = checkImageFile(file);
+  if (!fileCheck.ok) return fileCheck;
+
+  let bitmap: ImageBitmap;
+  try {
+    // 휴대폰 사진의 회전 정보(EXIF)를 반영해 보이는 방향 그대로 읽는다
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    return { ok: false, message: "이미지를 읽을 수 없습니다. 다른 파일을 선택해 주세요." };
+  }
+
+  const sizeCheck = checkImageSize(bitmap.width, bitmap.height);
+  if (!sizeCheck.ok) {
+    bitmap.close();
+    return sizeCheck;
+  }
+
+  return {
+    ok: true,
+    image: {
+      file,
+      bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+    },
+  };
+}
+
+export function releaseImage(image: LoadedImage | null): void {
+  if (!image) return;
+  image.bitmap.close();
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: ImageOutputType,
+  quality?: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
+// 원본의 source 영역을 width×height 크기로 그려 파일로 만든다
+export async function renderImage(
+  bitmap: ImageBitmap,
+  source: CropRect,
+  width: number,
+  height: number,
+  type: ImageOutputType,
+  quality = 0.92,
+): Promise<Blob | null> {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+
+  // JPG는 투명 영역이 검게 저장되므로 흰색 배경을 깐다
+  if (type === "image/jpeg") {
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+  }
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(
+    bitmap,
+    source.x,
+    source.y,
+    source.width,
+    source.height,
+    0,
+    0,
+    width,
+    height,
+  );
+
+  const blob = await canvasToBlob(
+    canvas,
+    type,
+    type === "image/png" ? undefined : quality,
+  );
+  canvas.width = 0;
+  canvas.height = 0;
+  // 브라우저가 WebP 저장을 지원하지 않으면 PNG로 바뀌므로 형식을 확인한다
+  if (!blob || blob.type !== type) return null;
+  return blob;
+}
+
+// 화면 표시용 미리보기: 긴 변 2048px 이하로 줄여 그린다(결과 파일은 항상 원본에서 만든다)
+export const PREVIEW_MAX_SIDE = 2048;
+
+export function drawPreview(canvas: HTMLCanvasElement, bitmap: ImageBitmap): void {
+  const scale = Math.min(1, PREVIEW_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+}
+
+export function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.rel = "noopener";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

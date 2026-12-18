@@ -1,0 +1,294 @@
+// STEP 08-1: 이미지 도구(자르기·크기 조절) 공통 계산.
+// 이미지는 서버로 보내지 않고 브라우저 안에서만 처리한다. 이 파일은 DOM 없이 계산만 한다.
+
+export const IMAGE_MAX_FILE_BYTES = 30 * 1024 * 1024;
+// 모바일 Safari 캔버스 한도(약 16.7MP)를 넘지 않도록 입력·출력 모두 제한
+export const IMAGE_MAX_PIXELS = 16_777_216;
+export const IMAGE_MAX_SIDE = 8192;
+export const IMAGE_MIN_SIDE = 1;
+
+export const IMAGE_INPUT_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
+
+export type ImageOutputType = "image/png" | "image/jpeg" | "image/webp";
+
+export const IMAGE_OUTPUT_OPTIONS: readonly {
+  value: ImageOutputType;
+  label: string;
+}[] = [
+  { value: "image/png", label: "PNG" },
+  { value: "image/jpeg", label: "JPG" },
+  { value: "image/webp", label: "WebP" },
+];
+
+export type ImageFileCheck =
+  | { ok: true }
+  | { ok: false; message: string };
+
+export function checkImageFile(file: {
+  type: string;
+  size: number;
+}): ImageFileCheck {
+  if (!(IMAGE_INPUT_TYPES as readonly string[]).includes(file.type)) {
+    return {
+      ok: false,
+      message: "PNG, JPG, WebP, GIF 이미지만 사용할 수 있습니다.",
+    };
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    return { ok: false, message: "비어 있는 파일입니다." };
+  }
+  if (file.size > IMAGE_MAX_FILE_BYTES) {
+    return { ok: false, message: "30MB 이하의 이미지만 사용할 수 있습니다." };
+  }
+  return { ok: true };
+}
+
+export function checkImageSize(width: number, height: number): ImageFileCheck {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < IMAGE_MIN_SIDE ||
+    height < IMAGE_MIN_SIDE
+  ) {
+    return { ok: false, message: "이미지를 읽을 수 없습니다." };
+  }
+  if (
+    width > IMAGE_MAX_SIDE ||
+    height > IMAGE_MAX_SIDE ||
+    width * height > IMAGE_MAX_PIXELS
+  ) {
+    return {
+      ok: false,
+      message: "가로·세로 8192px, 전체 1,600만 화소 이하의 이미지만 사용할 수 있습니다.",
+    };
+  }
+  return { ok: true };
+}
+
+// 원본 형식을 유지하되 GIF는 첫 장면만 저장되므로 PNG로 저장
+export function defaultOutputType(inputType: string): ImageOutputType {
+  if (inputType === "image/jpeg" || inputType === "image/webp") return inputType;
+  return "image/png";
+}
+
+export function outputExtension(type: ImageOutputType): string {
+  return type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
+}
+
+// 다운로드 파일 이름: 원래 이름(확장자 제외)에 작업 이름과 새 확장자를 붙인다
+export function outputFileName(
+  originalName: string,
+  suffix: string,
+  type: ImageOutputType,
+): string {
+  const base = originalName
+    .replace(/\.[^./\\]*$/, "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
+    .trim()
+    .slice(0, 100);
+  return `${base || "image"}-${suffix}.${outputExtension(type)}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+export function clampInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/* ---------- 자르기 ---------- */
+
+export type CropRect = { x: number; y: number; width: number; height: number };
+
+export const CROP_ASPECTS: readonly { label: string; value: number | null }[] = [
+  { label: "자유", value: null },
+  { label: "1:1", value: 1 },
+  { label: "4:3", value: 4 / 3 },
+  { label: "3:4", value: 3 / 4 },
+  { label: "16:9", value: 16 / 9 },
+  { label: "9:16", value: 9 / 16 },
+];
+
+// 이미지 중앙에 주어진 비율로 가장 큰 영역(비율 없으면 80%)
+export function initialCrop(
+  imageWidth: number,
+  imageHeight: number,
+  aspect: number | null,
+): CropRect {
+  if (aspect === null) {
+    const width = Math.max(1, Math.round(imageWidth * 0.8));
+    const height = Math.max(1, Math.round(imageHeight * 0.8));
+    return {
+      x: Math.round((imageWidth - width) / 2),
+      y: Math.round((imageHeight - height) / 2),
+      width,
+      height,
+    };
+  }
+  let width = imageWidth;
+  let height = Math.round(width / aspect);
+  if (height > imageHeight) {
+    height = imageHeight;
+    width = Math.round(height * aspect);
+  }
+  width = clampInt(width, 1, imageWidth);
+  height = clampInt(height, 1, imageHeight);
+  return {
+    x: Math.floor((imageWidth - width) / 2),
+    y: Math.floor((imageHeight - height) / 2),
+    width,
+    height,
+  };
+}
+
+// 영역을 이미지 안쪽 정수 좌표로 고정
+export function clampCrop(
+  rect: CropRect,
+  imageWidth: number,
+  imageHeight: number,
+): CropRect {
+  const width = clampInt(rect.width, 1, imageWidth);
+  const height = clampInt(rect.height, 1, imageHeight);
+  return {
+    x: clampInt(rect.x, 0, imageWidth - width),
+    y: clampInt(rect.y, 0, imageHeight - height),
+    width,
+    height,
+  };
+}
+
+export function moveCrop(
+  start: CropRect,
+  dx: number,
+  dy: number,
+  imageWidth: number,
+  imageHeight: number,
+): CropRect {
+  return clampCrop(
+    { ...start, x: start.x + dx, y: start.y + dy },
+    imageWidth,
+    imageHeight,
+  );
+}
+
+export type CropHandle = "nw" | "ne" | "sw" | "se";
+
+// 모서리 손잡이로 크기 조절. 반대쪽 모서리를 고정하고 비율이 있으면 유지한다.
+export function resizeCrop(
+  start: CropRect,
+  handle: CropHandle,
+  dx: number,
+  dy: number,
+  aspect: number | null,
+  imageWidth: number,
+  imageHeight: number,
+  minSide = 8,
+): CropRect {
+  const left = handle === "nw" || handle === "sw";
+  const top = handle === "nw" || handle === "ne";
+  const anchorX = left ? start.x + start.width : start.x;
+  const anchorY = top ? start.y + start.height : start.y;
+  // 고정 모서리에서 이미지 끝까지 허용되는 최대 크기
+  const maxW = left ? anchorX : imageWidth - anchorX;
+  const maxH = top ? anchorY : imageHeight - anchorY;
+  const min = Math.min(minSide, maxW, maxH);
+
+  let width = start.width + (left ? -dx : dx);
+  let height = start.height + (top ? -dy : dy);
+
+  if (aspect !== null) {
+    // 더 많이 움직인 축을 기준으로 비율을 맞춘다
+    if (Math.abs(width / start.width) >= Math.abs(height / start.height)) {
+      height = width / aspect;
+    } else {
+      width = height * aspect;
+    }
+    const limit = Math.min(maxW, maxH * aspect);
+    width = Math.min(Math.max(width, min), limit);
+    height = width / aspect;
+  } else {
+    width = Math.min(Math.max(width, min), maxW);
+    height = Math.min(Math.max(height, min), maxH);
+  }
+
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
+  return clampCrop(
+    {
+      x: left ? anchorX - width : anchorX,
+      y: top ? anchorY - height : anchorY,
+      width,
+      height,
+    },
+    imageWidth,
+    imageHeight,
+  );
+}
+
+/* ---------- 크기 조절 ---------- */
+
+export type ResizeCheck =
+  | { ok: true; width: number; height: number }
+  | { ok: false; message: string };
+
+// 비율 유지 시 한쪽 값을 바꾸면 다른 쪽을 계산
+export function linkedSize(
+  originalWidth: number,
+  originalHeight: number,
+  changed: "width" | "height",
+  value: number,
+): { width: number; height: number } {
+  if (changed === "width") {
+    const width = clampInt(value, 1, IMAGE_MAX_SIDE);
+    return {
+      width,
+      height: clampInt((width * originalHeight) / originalWidth, 1, IMAGE_MAX_SIDE),
+    };
+  }
+  const height = clampInt(value, 1, IMAGE_MAX_SIDE);
+  return {
+    width: clampInt((height * originalWidth) / originalHeight, 1, IMAGE_MAX_SIDE),
+    height,
+  };
+}
+
+export function percentSize(
+  originalWidth: number,
+  originalHeight: number,
+  percent: number,
+): { width: number; height: number } {
+  return {
+    width: clampInt((originalWidth * percent) / 100, 1, IMAGE_MAX_SIDE),
+    height: clampInt((originalHeight * percent) / 100, 1, IMAGE_MAX_SIDE),
+  };
+}
+
+export function checkResize(width: number, height: number): ResizeCheck {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1
+  ) {
+    return { ok: false, message: "가로와 세로를 1 이상의 정수로 입력해 주세요." };
+  }
+  const size = checkImageSize(width, height);
+  if (!size.ok) return { ok: false, message: size.message };
+  return { ok: true, width, height };
+}
+
+// 입력값 문자열을 정수로. 빈 값·소수·문자는 null
+export function parseSide(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d{1,5}$/.test(trimmed)) return null;
+  return Number(trimmed);
+}
