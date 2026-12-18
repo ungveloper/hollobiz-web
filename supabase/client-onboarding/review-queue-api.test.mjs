@@ -20,7 +20,7 @@ function harness(options={}){
    if(q.includes('current_user=? and session_user=current_user'))return [{allowed:!options.writerAcl}];
    if(q.includes('conversation_writer_identity_v1() as client_id'))return [{client_id:options.foreignIdentity?'foreign':id}];
    if(q.startsWith('select exists')&&q.includes('p.prosrc=?')){events.push('review-acl');assert.ok(args.some(v=>typeof v==='string'&&v.includes(`p_client is distinct from '${id}'`)));return [{allowed:!options.reviewAcl}];}
-   if(q.includes('from ai_knowledge.read_review_queue_v1(')){events.push('read');assert.ok(q.includes('request_version::text')&&q.includes('SS.US')&&q.includes('order by q.created_at desc,q.review_id desc'));assert.deepEqual(args,[id,options.kind??'proposal',options.cursor?.createdAt??null,options.cursor?.reviewId??null,options.limit??2]);if(options.readError)throw Error('private db error');if(options.rotate)changed=true;if(options.abort)controller.abort();return options.rows??[row(2,options.kind),row(1,options.kind)];}
+   if(q.includes('from ai_knowledge.read_review_queue_v2(')){events.push('read');assert.ok(q.includes('request_version::text')&&q.includes('SS.US')&&q.includes('order by q.created_at desc,q.review_id desc'));assert.deepEqual(args,[id,options.kind??'proposal',options.cursor?.createdAt??null,options.cursor?.reviewId??null,options.limit??2]);if(options.readError)throw Error('private db error');if(options.rotate)changed=true;if(options.abort)controller.abort();return options.rows??[row(2,options.kind),row(1,options.kind)];}
    throw Error('unexpected SQL');
   };sql.release=async()=>{};return {reserve:async()=>sql,end:async()=>{}};
  };

@@ -28,7 +28,7 @@ async function post(url: string, body: unknown, signal?: AbortSignal) {
   return { response, result };
 }
 
-// STEP 06C: root-only, read-only review list. No approve, modify or reject actions here (STEP 06D).
+// STEP 06C list + STEP 06D-1 reject/handled actions in the detail sheet. Approve and edit come later.
 export default function AdminReviewBrowser() {
   const [clients, setClients] = useState<ReviewViewClient[]>([]);
   const [clientsLoading, setClientsLoading] = useState(true);
@@ -40,6 +40,7 @@ export default function AdminReviewBrowser() {
   const [moreLoading, setMoreLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<{ clientId: string; clientName: string; kind: ReviewViewKind; row: ReviewViewRow } | null>(null);
   const listRequest = useRef<AbortController | null>(null);
 
@@ -108,8 +109,13 @@ export default function AdminReviewBrowser() {
     >
       <div className="space-y-6 pb-8">
         <p className="text-sm text-muted-foreground">
-          AI가 대화에서 만든 학습 제안과, 비교 한도를 넘어 자동 분류하지 않은 원문을 조회합니다. 승인·수정·반려 기능은 아직 없습니다.
+          AI가 대화에서 만든 학습 제안과, 비교 한도를 넘어 자동 분류하지 않은 원문을 조회합니다. 상세 화면에서 제안 반려와 원문 처리 완료를 할 수 있으며, 승인과 수정은 아직 지원하지 않습니다.
         </p>
+        {notice && (
+          <Alert>
+            <AlertDescription role="status">{notice}</AlertDescription>
+          </Alert>
+        )}
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
@@ -124,7 +130,7 @@ export default function AdminReviewBrowser() {
                 <select
                   id="review-client"
                   value={clientId}
-                  onChange={e => setClientId(e.target.value)}
+                  onChange={e => { setNotice(""); setClientId(e.target.value); }}
                   disabled={busy || clients.length === 0}
                   className="h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 >
@@ -137,7 +143,7 @@ export default function AdminReviewBrowser() {
               <span className="text-sm font-medium" id="review-kind-label">종류</span>
               <div className="flex gap-1" role="group" aria-labelledby="review-kind-label">
                 {kinds.map(k => (
-                  <Button key={k} type="button" variant={kind === k ? "default" : "outline"} aria-pressed={kind === k} disabled={busy} onClick={() => setKind(k)}>
+                  <Button key={k} type="button" variant={kind === k ? "default" : "outline"} aria-pressed={kind === k} disabled={busy} onClick={() => { setNotice(""); setKind(k); }}>
                     {reviewKindLabels[k]}
                   </Button>
                 ))}
@@ -213,6 +219,13 @@ export default function AdminReviewBrowser() {
           kind={selected.kind}
           row={selected.row}
           onClose={() => setSelected(null)}
+          onDecided={message => {
+            const done = selected;
+            setSelected(null);
+            setNotice(message);
+            // Reload the first page so the handled row leaves the list from the server's view, not a local guess.
+            if (done.clientId === clientId && done.kind === kind) void loadPage(clientId, kind, null);
+          }}
         />
       )}
     </AdminContent>

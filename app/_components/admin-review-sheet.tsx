@@ -2,7 +2,7 @@
 
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
 import {
-  comparisonLabels, detailRequestBody, formatKst, intentLabels, label, localStatusLabels, operationLabels, parseDetail,
+  comparisonLabels, decisionDoneMessages, decisionRequestBody, detailRequestBody, formatKst, normalizeReviewReason, parseDecision, REVIEW_REASON_MAX, intentLabels, label, localStatusLabels, operationLabels, parseDetail,
   referenceModeLabels, reviewErrorMessage, reviewKindLabels, reviewStatusLabels, roleLabels, snapshotText, targetTypeLabels,
   type ReviewViewDetail, type ReviewViewItem, type ReviewViewKind, type ReviewViewRow,
 } from "@/app/_lib/admin-review-view";
@@ -12,9 +12,10 @@ import { Button } from "@/app/_shadcn/components/ui/button";
 import { Separator } from "@/app/_shadcn/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/app/_shadcn/components/ui/sheet";
 import { Spinner } from "@/app/_shadcn/components/ui/spinner";
+import { Textarea } from "@/app/_shadcn/components/ui/textarea";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-// Read-only. Stored text and JSON are untrusted: rendered as React text only, never as HTML or markdown.
+// Stored text and JSON are untrusted: rendered as React text only, never as HTML or markdown.
 function Snapshot({ title, value }: { title: string; value: unknown }) {
   return (
     <div className="grid min-w-0 gap-1">
@@ -93,17 +94,47 @@ function DetailSkeleton() {
   );
 }
 
-export default function AdminReviewSheet({ clientId, clientName, kind, row, onClose }: {
+export default function AdminReviewSheet({ clientId, clientName, kind, row, onClose, onDecided }: {
   clientId: string;
   clientName: string;
   kind: ReviewViewKind;
   row: ReviewViewRow;
   onClose: () => void;
+  onDecided: (message: string) => void;
 }) {
   const [detail, setDetail] = useState<ReviewViewDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const controller = useRef<AbortController | null>(null);
+  // One decision attempt keeps one requestId until it succeeds or is cancelled (idempotent retry).
+  const [confirm, setConfirm] = useState<{ requestId: string } | null>(null);
+  const [reason, setReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
+  const actionLabel = kind === "proposal" ? "반려" : "처리 완료";
+
+  const submit = useCallback(async () => {
+    if (!confirm || submitting) return;
+    const normalized = normalizeReviewReason(kind === "proposal" ? reason : "");
+    if (!normalized.ok) { setDecisionError(normalized.message); return; }
+    setSubmitting(true); setDecisionError("");
+    try {
+      const response = await fetch("/api/admin/review-decision", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(decisionRequestBody(clientId, kind, row, confirm.requestId, normalized.reason)),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      if (!response.ok) { setDecisionError(reviewErrorMessage((result as { code?: unknown } | null)?.code, "처리하지 못했습니다. 다시 시도해 주세요.")); return; }
+      const outcome = parseDecision(result, clientId, kind, row);
+      if (!outcome) { setDecisionError("처리 결과를 확인할 수 없습니다. 같은 버튼으로 다시 시도해 주세요."); return; }
+      onDecided(decisionDoneMessages[outcome]);
+    } catch {
+      setDecisionError("처리 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [clientId, confirm, kind, onDecided, reason, row, submitting]);
 
   const load = useCallback(async () => {
     controller.current?.abort();
@@ -136,7 +167,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
   }, [load]);
 
   return (
-    <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
+    <Sheet open onOpenChange={open => { if (!open && !submitting) onClose(); }}>
       <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-xl">
         <SheetHeader className="shrink-0 pr-12">
           <SheetTitle className="break-words">{reviewKindLabels[kind]} 상세</SheetTitle>
@@ -149,7 +180,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
         <div className="grid min-h-0 flex-1 auto-rows-min gap-5 overflow-y-auto overscroll-contain px-4 pb-4">
           <Alert>
             <AlertDescription>
-              조회 전용 화면입니다. 표시된 내용은 조회한 시점의 정보이며 승인 근거가 아닙니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다.
+              표시된 내용은 조회한 시점의 정보입니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다. 이 화면에서는 {kind === "proposal" ? "반려만 할 수 있고 승인과 수정은 아직 지원하지 않습니다" : "처리 완료 기록만 할 수 있습니다"}.
             </AlertDescription>
           </Alert>
           <span role="status" className="sr-only">{loading ? "검토 상세를 불러오는 중입니다." : ""}</span>
@@ -190,12 +221,44 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
             )}
           </div>
         </div>
+        {confirm && (
+          <section className="grid shrink-0 gap-3 border-t bg-muted/30 px-4 py-3" aria-label={`${actionLabel} 확인`}>
+            <p className="text-sm">
+              {kind === "proposal"
+                ? "이 학습 제안 전체를 반려합니다. 승인 지식은 바뀌지 않으며, 반려 기록과 처리자가 남습니다. 되돌릴 수 없습니다."
+                : "이 원문을 처리 완료로 기록하고 목록에서 숨깁니다. 원문은 삭제하거나 바꾸지 않으며, 처리 기록과 처리자가 남습니다."}
+            </p>
+            {kind === "proposal" && (
+              <div className="grid gap-1">
+                <label htmlFor="review-reason" className="text-xs text-muted-foreground">반려 사유 (선택, {REVIEW_REASON_MAX}자 이하)</label>
+                <Textarea id="review-reason" value={reason} maxLength={REVIEW_REASON_MAX * 2} disabled={submitting} onChange={e => setReason(e.target.value)} className="max-h-32" />
+              </div>
+            )}
+            {decisionError && (
+              <Alert variant="destructive">
+                <AlertDescription>{decisionError}</AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-row justify-end gap-2">
+              <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => { setConfirm(null); setDecisionError(""); }}>취소</Button>
+              <Button variant="destructive" size="sm" type="button" disabled={submitting} onClick={() => void submit()}>
+                {submitting && <Spinner aria-hidden="true" />}
+                {actionLabel} 확정
+              </Button>
+            </div>
+          </section>
+        )}
         <SheetFooter className="shrink-0 flex-row justify-end gap-2">
-          <Button variant="outline" size="sm" type="button" disabled={loading} onClick={() => void load()}>
+          {!confirm && (
+            <Button variant="destructive" size="sm" type="button" disabled={loading || !detail} className="mr-auto" onClick={() => { setConfirm({ requestId: crypto.randomUUID() }); setDecisionError(""); }}>
+              {actionLabel}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" type="button" disabled={loading || submitting} onClick={() => void load()}>
             {loading && <Spinner aria-hidden="true" />}
             다시 조회
           </Button>
-          <Button variant="outline" size="sm" type="button" onClick={onClose}>닫기</Button>
+          <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={onClose}>닫기</Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>

@@ -101,6 +101,10 @@ const errorMessages: Record<string, string> = {
   REVIEW_QUEUE_UNAVAILABLE: "검토 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
   REVIEW_DETAIL_UNAVAILABLE: "검토 상세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
   REGISTRY_UNAVAILABLE: "고객사 목록을 불러오지 못했습니다.",
+  REVIEW_ALREADY_DECIDED: "이미 다른 요청으로 처리된 항목입니다. 목록을 새로고침해 주세요.",
+  REVIEW_DECISION_TOO_LARGE: "항목이 너무 많아 이 화면에서 처리할 수 없습니다.",
+  REVIEW_DECISION_REJECTED: "처리할 수 없는 상태의 항목입니다. 목록을 새로고침해 주세요.",
+  REVIEW_DECISION_UNAVAILABLE: "처리 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
 };
 export function reviewErrorMessage(code: unknown, fallback = "요청을 처리하지 못했습니다. 다시 시도해 주세요.") {
   return typeof code === "string" && Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
@@ -205,3 +209,30 @@ export function label(map: Record<string, string>, v: string | null | undefined,
 export function shortId(id: string) {
   return id.length > 8 ? id.slice(0, 8) : id;
 }
+
+// STEP 06D-1: reject a proposal or mark an overflow marker handled. The same requestId is reused
+// for retries of one decision so an uncertain result never creates a second decision.
+export const REVIEW_REASON_MAX = 500;
+export function normalizeReviewReason(v: string): { ok: true; reason: string | null } | { ok: false; message: string } {
+  const reason = v.replace(/\r\n?/g, "\n").trim();
+  if (!reason) return { ok: true, reason: null };
+  if ([...reason].length > REVIEW_REASON_MAX) return { ok: false, message: `사유는 ${REVIEW_REASON_MAX}자 이하로 입력해 주세요.` };
+  if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(reason) || /[\ud800-\udfff]/.test(reason.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""))) return { ok: false, message: "사유에 사용할 수 없는 문자가 있습니다." };
+  return { ok: true, reason };
+}
+export function decisionRequestBody(clientId: string, kind: ReviewViewKind, row: ReviewViewRow, requestId: string, reason: string | null) {
+  return { clientId, kind, reviewId: row.reviewId, requestVersion: kind === "proposal" ? row.requestVersion : null, requestId, reason: kind === "proposal" ? reason : null };
+}
+export type ReviewDecisionOutcome = "rejected" | "resolved" | "already_done";
+export function parseDecision(v: unknown, clientId: string, kind: ReviewViewKind, row: ReviewViewRow): ReviewDecisionOutcome | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || v.kind !== kind || v.reviewId !== row.reviewId) return null;
+  if (kind === "proposal" && v.result === "rejected" && text(v.requestVersion)) return "rejected";
+  if (kind === "overflow" && v.result === "resolved" && v.requestVersion === null) return "resolved";
+  if (v.result === "already_done" && v.requestVersion === null) return "already_done";
+  return null;
+}
+export const decisionDoneMessages: Record<ReviewDecisionOutcome, string> = {
+  rejected: "학습 제안을 반려했습니다. 승인 지식은 바뀌지 않았습니다.",
+  resolved: "범위 초과 원문을 처리 완료로 기록했습니다. 원문은 그대로 보관됩니다.",
+  already_done: "이미 같은 요청으로 처리된 항목입니다.",
+};
