@@ -104,17 +104,41 @@ test('display helpers: KST time, opaque JSON text and safe labels',()=>{
   assert.equal(v.shortId(uuid(1)),'00000000');
 });
 
-test('review screen stays read-only: no HTML injection, logging, storage or decision calls',()=>{
+test('review screen: no HTML injection, logging or storage; only reject/handled decisions, never approve or edit',()=>{
   const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
   for(const f of files){
     const s=read(f);
     for(const banned of ['dangerouslySetInnerHTML','innerHTML','console.','localStorage','sessionStorage','eval(','new Function','streamdown','Markdown'])assert.ok(!s.includes(banned),`${f} contains ${banned}`);
     const urls=[...s.matchAll(/["'`](\/api\/[^"'`]+)["'`]/g)].map(m=>m[1]);
-    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail'].includes(u),`${f} calls ${u}`);
+    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision'].includes(u),`${f} calls ${u}`);
     const code=s.replace(/\/\/.*$/gm,'');
-    assert.ok(!/review-decision|approve\(|reject\(|승인하기|반려하기|수정하기/.test(code),`${f} contains a decision action`);
+    assert.ok(!/approve(?!d)|승인하기|수정하기|승인 확정/.test(code),`${f} contains an approve or edit action`);
     assert.ok(!/method:\s*["'](PUT|PATCH|DELETE)["']/.test(code),`${f} uses a mutating method`);
   }
+  const sheet=read('app/_components/admin-review-sheet.tsx');
+  assert.equal([...sheet.matchAll(/\/api\/admin\/review-decision/g)].length,1);
+  assert.match(sheet,/crypto\.randomUUID\(\)/);
   assert.match(read('app/(page)/admin/reviews/page.tsx'),/if \(!\(await getAdminSession\(\)\)\) redirect\("\/admin"\)/);
   assert.match(read('app/_components/admin-layout.tsx'),/href: "\/admin\/reviews"/);
+});
+
+test('decision body: proposal keeps exact version and reason, overflow sends neither',()=>{
+  assert.deepEqual(v.decisionRequestBody('hollobiz','proposal',row(1),uuid(70),'사유'),{clientId:'hollobiz',kind:'proposal',reviewId:uuid(1),requestVersion:'9007199254740993',requestId:uuid(70),reason:'사유'});
+  assert.deepEqual(v.decisionRequestBody('hollobiz','overflow',row(1,'overflow'),uuid(70),'사유'),{clientId:'hollobiz',kind:'overflow',reviewId:uuid(1),requestVersion:null,requestId:uuid(70),reason:null});
+});
+
+test('reason normalisation trims, turns blank into none and refuses long or control text',()=>{
+  assert.deepEqual(v.normalizeReviewReason('  a\r\nb  '),{ok:true,reason:'a\nb'});
+  assert.deepEqual(v.normalizeReviewReason('   '),{ok:true,reason:null});
+  assert.equal(v.normalizeReviewReason('😀'.repeat(500)).ok,true);
+  for(const bad of ['x'.repeat(501),'a\tb','a\u0000b','a\ud800b'])assert.equal(v.normalizeReviewReason(bad).ok,false,JSON.stringify(bad));
+});
+
+test('decision result must match the client, kind and row',()=>{
+  const ok={ok:true,clientId:'hollobiz',kind:'proposal',reviewId:uuid(1),result:'rejected',requestVersion:'9007199254740994'};
+  assert.equal(v.parseDecision(ok,'hollobiz','proposal',row(1)),'rejected');
+  assert.equal(v.parseDecision({...ok,kind:'overflow',result:'resolved',requestVersion:null},'hollobiz','overflow',row(1,'overflow')),'resolved');
+  assert.equal(v.parseDecision({...ok,result:'already_done',requestVersion:null},'hollobiz','proposal',row(1)),'already_done');
+  for(const bad of [{...ok,clientId:'cheongmaek'},{...ok,reviewId:uuid(2)},{...ok,result:'approved'},{...ok,kind:'overflow'},{...ok,ok:false},null])assert.equal(v.parseDecision(bad,'hollobiz','proposal',row(1)),null);
+  assert.equal(v.reviewErrorMessage('REVIEW_ALREADY_DECIDED').includes('이미'),true);
 });

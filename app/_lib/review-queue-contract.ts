@@ -152,3 +152,29 @@ export function parseReviewCurrentResult(v:unknown,request:ReviewDetailRequest,d
   if(bytes(v)>262144)return detailFail();
   return {status:'ok' as const,comparison:{status:'loaded' as const,coverage:'stored_references_only' as const,items:v.items}};
 }
+
+// STEP 06D-1: reject an open proposal or mark an overflow marker as handled. No approval or edit here.
+export type ReviewDecisionRequest={clientId:string;kind:ReviewKind;reviewId:string;requestVersion:string|null;requestId:string;reason:string|null};
+export const REVIEW_REASON_MAX=500;
+export function validReviewReason(v:unknown):v is string {
+  return validText(v)&&v===v.trim()&&[...v].length>=1&&[...v].length<=REVIEW_REASON_MAX&&!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(v);
+}
+export function parseReviewDecisionRequest(v:unknown):ReviewDecisionRequest|null {
+  if(!record(v)||!exact(v,['clientId','kind','reviewId','requestVersion','requestId','reason'])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.reviewId)||!validKnowledgeCursor(v.requestId))return null;
+  if(v.kind==='proposal'&&version(v.requestVersion)&&(v.reason===null||validReviewReason(v.reason)))return {clientId:v.clientId,kind:v.kind,reviewId:v.reviewId,requestVersion:v.requestVersion,requestId:v.requestId,reason:v.reason};
+  if(v.kind==='overflow'&&v.requestVersion===null&&v.reason===null)return {clientId:v.clientId,kind:v.kind,reviewId:v.reviewId,requestVersion:null,requestId:v.requestId,reason:null};
+  return null;
+}
+export type ReviewDecisionResult={status:'ok';result:'rejected';requestVersion:string}|{status:'ok';result:'resolved'|'already_done'}|{status:'invalid'|'not_found'|'stale'|'closed'|'too_large'};
+export function parseReviewDecisionResult(v:unknown,request:ReviewDecisionRequest):ReviewDecisionResult {
+  const fail=():never=>{throw Error('REVIEW_DECISION_INVALID_RESULT');};
+  if(!record(v))return fail();
+  if(v.status==='ok'){
+    if(v.result==='rejected'&&request.kind==='proposal'&&exact(v,['status','result','requestVersion'])&&version(v.requestVersion)&&request.requestVersion!==null&&BigInt(v.requestVersion)===BigInt(request.requestVersion)+BigInt(1))return {status:'ok',result:'rejected',requestVersion:v.requestVersion};
+    if(v.result==='resolved'&&request.kind==='overflow'&&exact(v,['status','result']))return {status:'ok',result:'resolved'};
+    if(v.result==='already_done'&&exact(v,['status','result']))return {status:'ok',result:'already_done'};
+    return fail();
+  }
+  if(exact(v,['status'])&&oneOf(v.status,['invalid','not_found','stale','closed','too_large']))return {status:v.status as 'invalid'|'not_found'|'stale'|'closed'|'too_large'};
+  return fail();
+}
