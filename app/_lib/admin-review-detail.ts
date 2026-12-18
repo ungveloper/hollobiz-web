@@ -59,7 +59,7 @@ export async function readAdminReviewDetail(input:unknown,actor:string,verifyRoo
     if(detail.status==='not_found')return fail(404,"REVIEW_NOT_FOUND");
     if(detail.status==='stale')return fail(409,"REVIEW_VERSION_CHANGED");
     if(detail.status==='too_large')return fail(413,"REVIEW_DETAIL_TOO_LARGE");
-    if(detail.status!=='ok'||!('detail' in detail))return fail(503,"REVIEW_DETAIL_UNAVAILABLE");
-    return {ok:true as const,clientId:id,detail:detail.detail,currentComparison:"not_loaded" as const};
+    if(detail.status!=='ok'||!('detail' in detail)||!('currentComparison' in detail))return fail(503,"REVIEW_DETAIL_UNAVAILABLE");
+    return {ok:true as const,clientId:id,detail:detail.detail,currentComparison:detail.currentComparison};
   }catch{return signal.aborted?fail(408,"REQUEST_ABORTED"):fail(503,"REVIEW_DETAIL_UNAVAILABLE");}
 }

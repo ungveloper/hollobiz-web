@@ -99,3 +99,56 @@ export function parseReviewDetailResult(v:unknown,request:ReviewDetailRequest) {
   if(bytes(v)>262144)return detailFail();
   return {status:'ok' as const,detail:d};
 }
+
+// STEP 06B-2B-2B: bind every current reference to the already validated stored detail.
+// The result describes a point-in-time local revision, not effective access or approval eligibility.
+export function parseReviewCurrentResult(v:unknown,request:ReviewDetailRequest,detail:Record<string,unknown>) {
+  if(request.kind!=='proposal'||!version(request.requestVersion)||detail.reviewId!==request.reviewId||detail.requestVersion!==request.requestVersion||!Array.isArray(detail.items)||detail.items.length<1||detail.items.length>50||!record(v))return detailFail();
+  if(v.status!=='ok'){
+    if(!exact(v,['status']))return detailFail();
+    switch(v.status){case 'not_found':case 'stale':case 'too_large':case 'invalid':return {status:v.status} as const;default:return detailFail();}
+  }
+  if(!exact(v,['status','reviewId','requestVersion','coverage','items'])||v.reviewId!==request.reviewId||v.requestVersion!==request.requestVersion||v.coverage!=='stored_references_only'||!Array.isArray(v.items)||v.items.length!==detail.items.length)return detailFail();
+  let total=0;
+  for(let index=0;index<detail.items.length;index++){
+    const stored=detail.items[index],row=v.items[index];
+    if(!record(stored)||!record(row)||!exact(row,['itemId','referenceMode','targets'])||row.itemId!==stored.itemId||!Array.isArray(row.targets)||!record(stored.proposedSnapshot))return detailFail();
+    let mode='no_reference';let refs:unknown[]=[];
+    if(stored.proposedSnapshot.format==='learning_fact_v3'){
+      const cmp=stored.proposedSnapshot.comparison;
+      if(stored.targetType!=='entry'||stored.operation!=='create'||stored.targetId!==null||stored.baseRevisionNo!==null||!record(cmp)||!oneOf(cmp.kind,['new','duplicate','update','conflict','uncertain'])||!Array.isArray(cmp.targets)||cmp.targets.length>8)return detailFail();
+      mode='learning_targets';refs=cmp.targets;
+    }else if(stored.targetId!==null&&stored.baseRevisionNo!==null){
+      mode='direct';refs=[{entryId:stored.targetId,baseRevisionNo:stored.baseRevisionNo}];
+    }else if(stored.targetId!==null||stored.baseRevisionNo!==null||stored.operation!=='create')return detailFail();
+    if(row.referenceMode!==mode||row.targets.length!==refs.length||(total+=refs.length)>100)return detailFail();
+    const seen=new Set<string>();
+    for(let j=0;j<refs.length;j++){
+      const ref=refs[j],target=row.targets[j];
+      if(!record(ref)||!exact(ref,['entryId','baseRevisionNo'])||!validKnowledgeCursor(ref.entryId)||!revision(ref.baseRevisionNo)||seen.has(ref.entryId)||!record(target)||!exact(target,['targetType','targetId','baseRevisionNo','currentRevisionNo','localStatus','directMinimumRole','comparisonStatus','lastApprovedSnapshot'])||target.targetType!==stored.targetType||target.targetId!==ref.entryId||target.baseRevisionNo!==ref.baseRevisionNo)return detailFail();
+      seen.add(ref.entryId);
+      const {currentRevisionNo:rev,localStatus:state,directMinimumRole:role,lastApprovedSnapshot:snap}=target;
+      let expected:string;
+      if(state===null){if(rev!==null||role!==null||snap!==null)return detailFail();expected='missing';}
+      else{
+        if(!oneOf(state,['active','archived','draft']))return detailFail();
+        if(rev===null){if(state==='active'||role!==null||snap!==null)return detailFail();}
+        else{
+          if(!revision(rev)||!oneOf(role,roles)||!validSnapshot(snap)||bytes(snap)>65536)return detailFail();
+          // Exact top-level fields selected by the current-pointer RPC. Nested JSON remains opaque.
+          switch(target.targetType){
+            case 'category':if(!exact(snap,['parentId','key','name','description'])||!nullableId(snap.parentId)||!validText(snap.key)||!validText(snap.name)||!(snap.description===null||validText(snap.description)))return detailFail();break;
+            case 'attribute':if(!exact(snap,['categoryId','key','label','dataType','validationRules'])||!validKnowledgeCursor(snap.categoryId)||!validText(snap.key)||!validText(snap.label)||!oneOf(snap.dataType,['text','number','boolean','date','datetime','enum','json','reference'])||!record(snap.validationRules))return detailFail();break;
+            case 'entry':if(!exact(snap,['categoryId','title','content','attributes'])||!validKnowledgeCursor(snap.categoryId)||!validText(snap.title)||!validText(snap.content)||!record(snap.attributes))return detailFail();break;
+            case 'relation':if(!exact(snap,['fromEntryId','toEntryId','relationType','metadata'])||!validKnowledgeCursor(snap.fromEntryId)||!validKnowledgeCursor(snap.toEntryId)||!validText(snap.relationType)||!record(snap.metadata))return detailFail();break;
+            default:return detailFail();
+          }
+        }
+        expected=state==='archived'?'archived':state==='draft'?'draft':rev===ref.baseRevisionNo?'same_revision':'revision_changed';
+      }
+      if(target.comparisonStatus!==expected)return detailFail();
+    }
+  }
+  if(bytes(v)>262144)return detailFail();
+  return {status:'ok' as const,comparison:{status:'loaded' as const,coverage:'stored_references_only' as const,items:v.items}};
+}
