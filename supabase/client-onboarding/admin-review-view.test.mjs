@@ -105,12 +105,12 @@ test('display helpers: KST time, opaque JSON text and safe labels',()=>{
 });
 
 test('review screen: no HTML injection, logging or storage; approve (with item edits)/reject/handled only, no separate edit endpoint',()=>{
-  const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
+  const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_components/admin-review-history-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
   for(const f of files){
     const s=read(f);
     for(const banned of ['dangerouslySetInnerHTML','innerHTML','console.','localStorage','sessionStorage','eval(','new Function','streamdown','Markdown'])assert.ok(!s.includes(banned),`${f} contains ${banned}`);
     const urls=[...s.matchAll(/["'`](\/api\/[^"'`]+)["'`]/g)].map(m=>m[1]);
-    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision','/api/admin/review-approval'].includes(u),`${f} calls ${u}`);
+    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision','/api/admin/review-approval','/api/admin/review-history','/api/admin/review-history-detail'].includes(u),`${f} calls ${u}`);
     const code=s.replace(/\/\/.*$/gm,'');
     assert.ok(!/수정하기|편집|edit(?:Review|Proposal)|review-edit/.test(code),`${f} contains an edit action`);
     assert.ok(!/method:\s*["'](PUT|PATCH|DELETE)["']/.test(code),`${f} uses a mutating method`);
@@ -119,7 +119,11 @@ test('review screen: no HTML injection, logging or storage; approve (with item e
   assert.equal([...sheet.matchAll(/\/api\/admin\/review-decision/g)].length,1);
   assert.equal([...sheet.matchAll(/\/api\/admin\/review-approval/g)].length,1);
   assert.match(sheet,/crypto\.randomUUID\(\)/);
-  assert.match(read('app/(page)/admin/reviews/page.tsx'),/if \(!\(await getAdminSession\(\)\)\) redirect\("\/admin"\)/);
+  assert.match(read('app/(page)/admin/reviews/page.tsx'),/const session = await getAdminSession\(\);\n  if \(!session\) redirect\("\/admin"\);/);
+  // STEP 06E-1: the history sheet is read only: one history detail call, no decision or approval call, no request ID.
+  const history=read('app/_components/admin-review-history-sheet.tsx');
+  assert.equal([...history.matchAll(/\/api\/admin\/review-history-detail/g)].length,1);
+  assert.ok(!/review-decision|review-approval|randomUUID/.test(history));
   assert.match(read('app/_components/admin-layout.tsx'),/href: "\/admin\/reviews"/);
 });
 
@@ -207,4 +211,35 @@ test('edit request: trimmed text, CAS on the shown revision, new category name o
   assert.equal(v.approvalEditRequest(n,{...nd,categoryName:'  '}).ok,false);
   assert.deepEqual(v.approvalRequestBody('hollobiz',row(1),uuid(7),[{itemId:uuid(3),minimumRole:'staff',edit:{content:'x',action:'update',target:{entryId:uuid(8),revisionNo:4,extra:1},categoryName:null,extra:1}}]).items,[{itemId:uuid(3),minimumRole:'staff',edit:{content:'x',action:'update',target:{entryId:uuid(8),revisionNo:4},categoryName:null}}]);
   assert.match(v.approvalFailureMessage({ok:false,code:'REVIEW_NOT_APPROVABLE',reason:'edit',itemId:uuid(3)},[p]),/^항목 1: 수정할 기존 지식은/);
+});
+
+// STEP 06E-1: read-only history list and detail helpers.
+const hrow=(n=1,kind='proposal',extra={})=>({eventId:uuid(100+n),reviewId:uuid(n),conversationId:uuid(20),result:kind==='overflow'?'resolved':'approved',actorUserId:uuid(900),decidedAt:time,itemCount:kind==='overflow'?null:2,...extra});
+test('history request and page keep the decision cursor exactly and refuse mixed kinds',()=>{
+  assert.deepEqual(v.historyRequestBody('hollobiz','proposal',{decidedAt:time,eventId:uuid(101),extra:1}),{clientId:'hollobiz',kind:'proposal',limit:20,cursor:{decidedAt:time,eventId:uuid(101)}});
+  assert.deepEqual(v.historyDetailRequestBody('hollobiz','overflow',hrow(1,'overflow')),{clientId:'hollobiz',kind:'overflow',reviewId:uuid(1)});
+  const page=v.parseHistoryPage({ok:true,clientId:'hollobiz',kind:'proposal',items:[hrow(2),hrow(1,'proposal',{result:'rejected'})],nextCursor:{decidedAt:time,eventId:uuid(101)}},'hollobiz','proposal');
+  assert.equal(page.items.length,2);assert.equal(page.nextCursor.decidedAt,time);
+  for(const bad of [{items:[hrow(1,'overflow')]},{items:[hrow(1,'proposal',{itemCount:null})]},{items:[hrow(1,'proposal',{result:'resolved'})]},{items:[hrow(1,'proposal',{result:'deleted'})]},{clientId:'cheongmaek'},{kind:'overflow'},{nextCursor:{decidedAt:time}}])
+    assert.equal(v.parseHistoryPage({ok:true,clientId:'hollobiz',kind:'proposal',items:[hrow(1)],nextCursor:null,...bad},'hollobiz','proposal'),null,JSON.stringify(bad));
+  assert.deepEqual(v.appendHistoryPage([hrow(1)],[hrow(1),hrow(2)]).map(r=>r.eventId),[uuid(101),uuid(102)]);
+});
+test('history detail: approved before/after, rejected reason, overflow source; inconsistent shapes refused',()=>{
+  const out={state:'resolved',entryId:uuid(50),revisionNo:2,title:'진료 안내',content:'평일 10시',minimumRole:'public',approvedAt:time,before:{revisionNo:1,title:'진료 안내',content:'평일 9시',minimumRole:'staff'},currentRevisionNo:3,entryStatus:'active'};
+  const base={ok:true,clientId:'hollobiz',history:{kind:'proposal',reviewId:uuid(1),conversationId:uuid(20),result:'approved',requestVersion:'2',createdAt:time,decidedAt:time,actorUserId:uuid(900),source:null,reason:null,summary:{edited:1,selfApproval:true,categoriesCreated:0},items:[{itemId:uuid(11),targetType:'entry',operation:'create',proposedSnapshot:{format:'learning_fact_v3',fact:{evidence:'평일 10시 진료',uncertain:false},category:{new_category_name:null}},proposedMinimumRole:'public',status:'approved',decidedAt:time,result:out}]}};
+  const d=v.parseHistoryDetail(base,'hollobiz','proposal',hrow(1));
+  assert.equal(d.items[0].result.before.content,'평일 9시');assert.equal(d.summary.selfApproval,true);
+  assert.deepEqual(v.historyCurrentLabel(d.items[0].result),{label:'이후 변경됨 (현재 3번째 버전)',variant:'destructive'});
+  assert.equal(v.historyCurrentLabel({...out,currentRevisionNo:2}).label,'현재 적용 중');
+  assert.equal(v.historyCurrentLabel({...out,entryStatus:'archived'}).label,'보관됨');
+  assert.deepEqual(v.proposedFact(base.history.items[0].proposedSnapshot),{content:'평일 10시 진료',category:null,uncertain:false});
+  assert.equal(v.proposedFact({format:'other'}),null);
+  const rejected={...base,history:{...base.history,result:'rejected',reason:'근거 부족',summary:null,items:[{...base.history.items[0],status:'rejected',result:null}]}};
+  assert.equal(v.parseHistoryDetail(rejected,'hollobiz','proposal',hrow(1,'proposal',{result:'rejected'})).reason,'근거 부족');
+  const overflow={ok:true,clientId:'hollobiz',history:{kind:'overflow',reviewId:uuid(1),conversationId:uuid(20),result:'resolved',requestVersion:null,createdAt:time,decidedAt:time,actorUserId:uuid(900),source:{messageId:uuid(1),intent:'review_overflow',content:'원문'},reason:null,summary:null,items:[]}};
+  assert.equal(v.parseHistoryDetail(overflow,'hollobiz','overflow',hrow(1,'overflow')).source.content,'원문');
+  for(const h of [{result:'rejected'},{reviewId:uuid(2)},{items:[]},{items:[{...base.history.items[0],result:null}]},{items:[{...base.history.items[0],result:{...out,before:{revisionNo:1}}}]},{summary:{edited:-1,selfApproval:null,categoriesCreated:null}}])
+    assert.equal(v.parseHistoryDetail({...base,history:{...base.history,...h}},'hollobiz','proposal',hrow(1)),null,JSON.stringify(h));
+  assert.equal(v.parseHistoryDetail({...overflow,history:{...overflow.history,source:null}},'hollobiz','overflow',hrow(1,'overflow')),null);
+  assert.equal(v.actorLabel(uuid(900),uuid(900)),'나');assert.equal(v.actorLabel(uuid(900),uuid(901)),'다른 관리자 (00000000)');assert.equal(v.actorLabel(uuid(900),null),'다른 관리자 (00000000)');
 });
