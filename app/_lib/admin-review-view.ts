@@ -105,6 +105,9 @@ const errorMessages: Record<string, string> = {
   REVIEW_DECISION_TOO_LARGE: "항목이 너무 많아 이 화면에서 처리할 수 없습니다.",
   REVIEW_DECISION_REJECTED: "처리할 수 없는 상태의 항목입니다. 목록을 새로고침해 주세요.",
   REVIEW_DECISION_UNAVAILABLE: "처리 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
+  REVIEW_APPROVAL_UNAVAILABLE: "승인 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
+  REVIEW_APPROVAL_STALE: "제안 이후 승인 지식이 바뀌어 이 제안을 그대로 승인할 수 없습니다. 반려 후 다시 학습시켜 주세요.",
+  REVIEW_NOT_APPROVABLE: "이 제안에는 그대로 승인할 수 없는 항목이 있습니다. 반려하거나 수정 기능(다음 단계) 이후 처리해 주세요.",
 };
 export function reviewErrorMessage(code: unknown, fallback = "요청을 처리하지 못했습니다. 다시 시도해 주세요.") {
   return typeof code === "string" && Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
@@ -236,3 +239,82 @@ export const decisionDoneMessages: Record<ReviewDecisionOutcome, string> = {
   resolved: "범위 초과 원문을 처리 완료로 기록했습니다. 원문은 그대로 보관됩니다.",
   already_done: "이미 같은 요청으로 처리된 항목입니다.",
 };
+
+// STEP 06D-2: approve a whole proposal. The server re-checks everything under the tenant lock; these helpers
+// only preview what will be written and collect the approver's confirmed minimum role for each item.
+export const approvalRoles = ["owner", "admin", "staff", "public"] as const;
+export type ApprovalRole = (typeof approvalRoles)[number];
+export const approvalRoleHelp: Record<ApprovalRole, string> = {
+  owner: "대표 관리자만 볼 수 있습니다.",
+  admin: "관리자 이상만 볼 수 있습니다.",
+  staff: "직원 이상이 볼 수 있습니다.",
+  public: "고객을 포함한 모든 사용자가 볼 수 있습니다.",
+};
+export type ApprovalBlock = "format" | "uncertain" | "kind" | "category";
+export type ApprovalPreview = {
+  itemId: string;
+  action: "create" | "update" | null;
+  content: string | null;
+  category: { kind: "existing"; id: string } | { kind: "new"; name: string } | null;
+  targetId: string | null;
+  suggestedRole: ApprovalRole;
+  block: ApprovalBlock | null;
+};
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isRole = (v: unknown): v is ApprovalRole => typeof v === "string" && (approvalRoles as readonly string[]).includes(v);
+export function approvalPreview(item: ReviewViewItem): ApprovalPreview {
+  const p = item.proposedSnapshot;
+  const base = { itemId: item.itemId, action: null, content: null, category: null, targetId: null, suggestedRole: "owner" as ApprovalRole };
+  if (item.targetType !== "entry" || item.operation !== "create" || item.targetId !== null || item.baseRevisionNo !== null || !record(p) || p.format !== "learning_fact_v3" || !record(p.fact) || !record(p.comparison) || !record(p.category)) return { ...base, block: "format" };
+  const fact = p.fact, cmp = p.comparison, cat = p.category;
+  const content = typeof fact.evidence === "string" && fact.evidence.trim() ? fact.evidence : null;
+  const suggestedRole = fact.uncertain === false && isRole(fact.suggested_minimum_role) ? fact.suggested_minimum_role : "owner";
+  if (!content) return { ...base, block: "format" };
+  const category: ApprovalPreview["category"] = typeof cat.category_id === "string" && uuidPattern.test(cat.category_id) ? { kind: "existing", id: cat.category_id }
+    : cat.category_id === null && typeof cat.new_category_name === "string" && cat.new_category_name.trim() ? { kind: "new", name: cat.new_category_name.replace(/\s+/g, " ").trim() } : null;
+  const targets = Array.isArray(cmp.targets) ? cmp.targets : null;
+  const target = targets?.length === 1 && record(targets[0]) && typeof targets[0].entryId === "string" && uuidPattern.test(targets[0].entryId) ? targets[0].entryId : null;
+  const action: ApprovalPreview["action"] = cmp.kind === "new" && targets?.length === 0 ? "create" : cmp.kind === "update" && target ? "update" : null;
+  const preview = { itemId: item.itemId, action, content, category, targetId: action === "update" ? target : null, suggestedRole };
+  if (fact.uncertain !== false) return { ...preview, block: "uncertain" };
+  if (!action) return { ...preview, block: "kind" };
+  if (!category) return { ...preview, block: "format" };
+  if (action === "update" && category.kind === "new") return { ...preview, block: "category" };
+  return { ...preview, block: null };
+}
+export const approvalBlockMessages: Record<ApprovalBlock, string> = {
+  format: "지원하지 않는 제안 형식입니다.",
+  uncertain: "AI가 불확실하다고 표시한 사실은 그대로 승인할 수 없습니다.",
+  kind: "중복·충돌·불확실 비교 결과는 신규 등록이나 수정으로 바로 바꿀 수 없습니다.",
+  category: "새 카테고리에 있는 기존 지식 수정은 지원하지 않습니다.",
+};
+export const approvalStaleMessages: Record<string, string> = {
+  category: "카테고리가 제안 이후 바뀌었거나 같은 이름의 카테고리가 이미 승인되었습니다.",
+  target: "수정 대상 지식이 제안 이후 바뀌었거나 더 이상 활성 상태가 아닙니다.",
+  duplicate: "같은 내용의 지식이 이미 승인되어 있습니다.",
+  knowledge_changed: "제안 이후 같은 카테고리에 새 지식이 승인되어, 제안 당시 비교가 더 이상 최신이 아닙니다.",
+};
+export function approvalFailureMessage(v: unknown, previews: ApprovalPreview[]) {
+  if (!record(v)) return null;
+  const index = typeof v.itemId === "string" ? previews.findIndex(p => p.itemId === v.itemId) : -1;
+  const where = index >= 0 ? `항목 ${index + 1}: ` : "";
+  if (v.code === "REVIEW_APPROVAL_STALE" && typeof v.reason === "string" && Object.hasOwn(approvalStaleMessages, v.reason)) return `${where}${approvalStaleMessages[v.reason]} 반려 후 다시 학습시켜 주세요.`;
+  if (v.code === "REVIEW_NOT_APPROVABLE" && typeof v.reason === "string" && Object.hasOwn(approvalBlockMessages, v.reason)) return `${where}${approvalBlockMessages[v.reason as ApprovalBlock]}`;
+  return null;
+}
+export function approvalRequestBody(clientId: string, row: ReviewViewRow, requestId: string, roles: { itemId: string; minimumRole: ApprovalRole }[]) {
+  return { clientId, reviewId: row.reviewId, requestVersion: row.requestVersion, requestId, items: roles.map(r => ({ itemId: r.itemId, minimumRole: r.minimumRole })) };
+}
+export type ReviewApprovalOutcome = { result: "approved"; created: number; updated: number; categoriesCreated: number } | { result: "already_done" };
+const nonNegative = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+export function parseApproval(v: unknown, clientId: string, row: ReviewViewRow): ReviewApprovalOutcome | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || v.reviewId !== row.reviewId) return null;
+  if (v.result === "approved" && text(v.requestVersion) && nonNegative(v.created) && nonNegative(v.updated) && nonNegative(v.categoriesCreated)) return { result: "approved", created: v.created, updated: v.updated, categoriesCreated: v.categoriesCreated };
+  if (v.result === "already_done" && v.requestVersion === null) return { result: "already_done" };
+  return null;
+}
+export function approvalDoneMessage(o: ReviewApprovalOutcome) {
+  if (o.result === "already_done") return "이미 같은 요청으로 승인된 제안입니다.";
+  const parts = [o.created ? `신규 지식 ${o.created}건` : "", o.updated ? `수정 ${o.updated}건` : "", o.categoriesCreated ? `새 카테고리 ${o.categoriesCreated}개` : ""].filter(Boolean);
+  return `학습 제안을 승인했습니다. ${parts.join(", ")}이 승인 지식에 반영되었습니다.`;
+}

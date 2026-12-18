@@ -2,8 +2,10 @@
 
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
 import {
+  approvalDoneMessage, approvalFailureMessage, approvalPreview, approvalRequestBody, approvalRoleHelp, approvalRoles, approvalBlockMessages, parseApproval,
+  type ApprovalPreview, type ApprovalRole,
   comparisonLabels, decisionDoneMessages, decisionRequestBody, detailRequestBody, formatKst, normalizeReviewReason, parseDecision, REVIEW_REASON_MAX, intentLabels, label, localStatusLabels, operationLabels, parseDetail,
-  referenceModeLabels, reviewErrorMessage, reviewKindLabels, reviewStatusLabels, roleLabels, snapshotText, targetTypeLabels,
+  referenceModeLabels, reviewErrorMessage, reviewKindLabels, reviewStatusLabels, roleLabels, shortId, snapshotText, targetTypeLabels,
   type ReviewViewDetail, type ReviewViewItem, type ReviewViewKind, type ReviewViewRow,
 } from "@/app/_lib/admin-review-view";
 import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
@@ -13,7 +15,7 @@ import { Separator } from "@/app/_shadcn/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/app/_shadcn/components/ui/sheet";
 import { Spinner } from "@/app/_shadcn/components/ui/spinner";
 import { Textarea } from "@/app/_shadcn/components/ui/textarea";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 // Stored text and JSON are untrusted: rendered as React text only, never as HTML or markdown.
 function Snapshot({ title, value }: { title: string; value: unknown }) {
@@ -79,6 +81,47 @@ function Item({ item, index }: { item: ReviewViewItem; index: number }) {
   );
 }
 
+function ApprovalPanel({ previews, roles, locked, onRole }: {
+  previews: ApprovalPreview[];
+  roles: Record<string, ApprovalRole>;
+  locked: boolean;
+  onRole: (itemId: string, role: ApprovalRole) => void;
+}) {
+  return (
+    <ol className="grid max-h-[45vh] gap-2 overflow-y-auto overscroll-contain pr-1">
+      {previews.map((p, index) => (
+        <li key={p.itemId} className="grid min-w-0 gap-2 rounded-md border bg-background p-2.5 text-sm">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium">항목 {index + 1}</span>
+            {p.action && <Badge variant="secondary">{p.action === "create" ? "신규 지식 등록" : "기존 지식 수정"}</Badge>}
+            {p.category?.kind === "new" && <Badge variant="outline">새 카테고리: {p.category.name}</Badge>}
+            {p.category?.kind === "existing" && <Badge variant="outline">기존 카테고리 {shortId(p.category.id)}</Badge>}
+            {p.targetId && <Badge variant="outline">대상 {shortId(p.targetId)}</Badge>}
+          </div>
+          {p.content !== null && <p className="max-h-24 overflow-auto rounded bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words">{p.content}</p>}
+          {p.block ? (
+            <p className="text-xs text-destructive">{approvalBlockMessages[p.block]}</p>
+          ) : (
+            <div className="grid gap-1">
+              <label htmlFor={`approval-role-${p.itemId}`} className="text-xs text-muted-foreground">공개 범위 (AI 제안: {label(roleLabels, p.suggestedRole)})</label>
+              <select
+                id={`approval-role-${p.itemId}`}
+                value={roles[p.itemId] ?? p.suggestedRole}
+                disabled={locked}
+                onChange={e => onRole(p.itemId, e.target.value as ApprovalRole)}
+                className="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+              >
+                {approvalRoles.map(r => <option key={r} value={r}>{label(roleLabels, r)}</option>)}
+              </select>
+              <span className="text-xs text-muted-foreground">{approvalRoleHelp[roles[p.itemId] ?? p.suggestedRole]}</span>
+            </div>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function DetailSkeleton() {
   return (
     <div className="grid gap-4" aria-hidden="true">
@@ -107,14 +150,49 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
   const [error, setError] = useState("");
   const controller = useRef<AbortController | null>(null);
   // One decision attempt keeps one requestId until it succeeds or is cancelled (idempotent retry).
-  const [confirm, setConfirm] = useState<{ requestId: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ mode: "decide" | "approve"; requestId: string } | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [decisionError, setDecisionError] = useState("");
+  // STEP 06D-2: confirmed minimum role per item. Locked once an attempt's outcome is unknown, so a retry
+  // with the same requestId never carries different choices.
+  const [roles, setRoles] = useState<Record<string, ApprovalRole>>({});
+  const [locked, setLocked] = useState(false);
   const actionLabel = kind === "proposal" ? "반려" : "처리 완료";
+  const previews = useMemo(() => detail?.kind === "proposal" ? detail.items.map(approvalPreview) : [], [detail]);
+  const blocked = previews.length === 0 || previews.some(p => p.block !== null);
+
+  const approve = useCallback(async () => {
+    if (!confirm || confirm.mode !== "approve" || submitting || blocked) return;
+    setSubmitting(true); setDecisionError("");
+    let uncertain = false;
+    try {
+      const response = await fetch("/api/admin/review-approval", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(approvalRequestBody(clientId, row, confirm.requestId, previews.map(p => ({ itemId: p.itemId, minimumRole: roles[p.itemId] ?? p.suggestedRole })))),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        const code = (result as { code?: unknown } | null)?.code;
+        uncertain = code === "REVIEW_APPROVAL_UNAVAILABLE" || code === "REQUEST_ABORTED" || result === null;
+        setDecisionError(approvalFailureMessage(result, previews) ?? reviewErrorMessage(code, "승인하지 못했습니다. 다시 시도해 주세요."));
+        return;
+      }
+      const outcome = parseApproval(result, clientId, row);
+      if (!outcome) { uncertain = true; setDecisionError("승인 결과를 확인할 수 없습니다. 같은 버튼으로 다시 시도해 주세요."); return; }
+      onDecided(approvalDoneMessage(outcome));
+    } catch {
+      uncertain = true;
+      setDecisionError("승인 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.");
+    } finally {
+      if (uncertain) setLocked(true);
+      setSubmitting(false);
+    }
+  }, [blocked, clientId, confirm, onDecided, previews, roles, row, submitting]);
 
   const submit = useCallback(async () => {
-    if (!confirm || submitting) return;
+    if (!confirm || confirm.mode !== "decide" || submitting) return;
     const normalized = normalizeReviewReason(kind === "proposal" ? reason : "");
     if (!normalized.ok) { setDecisionError(normalized.message); return; }
     setSubmitting(true); setDecisionError("");
@@ -180,7 +258,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
         <div className="grid min-h-0 flex-1 auto-rows-min gap-5 overflow-y-auto overscroll-contain px-4 pb-4">
           <Alert>
             <AlertDescription>
-              표시된 내용은 조회한 시점의 정보입니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다. 이 화면에서는 {kind === "proposal" ? "반려만 할 수 있고 승인과 수정은 아직 지원하지 않습니다" : "처리 완료 기록만 할 수 있습니다"}.
+              표시된 내용은 조회한 시점의 정보입니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다. 이 화면에서는 {kind === "proposal" ? "제안 전체를 승인하거나 반려할 수 있고, 승인 전 내용 수정은 아직 지원하지 않습니다" : "처리 완료 기록만 할 수 있습니다"}. 승인할 때 서버가 최신 지식과 다시 대조합니다.
             </AlertDescription>
           </Alert>
           <span role="status" className="sr-only">{loading ? "검토 상세를 불러오는 중입니다." : ""}</span>
@@ -221,7 +299,28 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
             )}
           </div>
         </div>
-        {confirm && (
+        {confirm?.mode === "approve" && (
+          <section className="grid shrink-0 gap-3 border-t bg-muted/30 px-4 py-3" aria-label="승인 확인">
+            <p className="text-sm">
+              이 학습 제안 전체를 승인해 아래 내용을 승인 지식으로 등록합니다. 항목마다 공개 범위를 확인해 주세요. 승인자와 시각이 기록되며 되돌릴 수 없습니다.
+            </p>
+            <ApprovalPanel previews={previews} roles={roles} locked={locked || submitting} onRole={(itemId, role) => setRoles(r => ({ ...r, [itemId]: role }))} />
+            {blocked && <p className="text-xs text-muted-foreground">승인할 수 없는 항목이 있어 제안 전체를 승인할 수 없습니다. 반려해 주세요.</p>}
+            {decisionError && (
+              <Alert variant="destructive">
+                <AlertDescription>{decisionError}</AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-row justify-end gap-2">
+              <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => { setConfirm(null); setDecisionError(""); setLocked(false); }}>취소</Button>
+              <Button size="sm" type="button" disabled={submitting || blocked} onClick={() => void approve()}>
+                {submitting && <Spinner aria-hidden="true" />}
+                승인 확정
+              </Button>
+            </div>
+          </section>
+        )}
+        {confirm?.mode === "decide" && (
           <section className="grid shrink-0 gap-3 border-t bg-muted/30 px-4 py-3" aria-label={`${actionLabel} 확인`}>
             <p className="text-sm">
               {kind === "proposal"
@@ -250,9 +349,16 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
         )}
         <SheetFooter className="shrink-0 flex-row justify-end gap-2">
           {!confirm && (
-            <Button variant="destructive" size="sm" type="button" disabled={loading || !detail} className="mr-auto" onClick={() => { setConfirm({ requestId: crypto.randomUUID() }); setDecisionError(""); }}>
-              {actionLabel}
-            </Button>
+            <div className="mr-auto flex gap-2">
+              {kind === "proposal" && (
+                <Button size="sm" type="button" disabled={loading || !detail} onClick={() => { setConfirm({ mode: "approve", requestId: crypto.randomUUID() }); setRoles({}); setLocked(false); setDecisionError(""); }}>
+                  승인
+                </Button>
+              )}
+              <Button variant="destructive" size="sm" type="button" disabled={loading || !detail} onClick={() => { setConfirm({ mode: "decide", requestId: crypto.randomUUID() }); setDecisionError(""); }}>
+                {actionLabel}
+              </Button>
+            </div>
           )}
           <Button variant="outline" size="sm" type="button" disabled={loading || submitting} onClick={() => void load()}>
             {loading && <Spinner aria-hidden="true" />}

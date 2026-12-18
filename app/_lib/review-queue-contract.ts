@@ -178,3 +178,44 @@ export function parseReviewDecisionResult(v:unknown,request:ReviewDecisionReques
   if(exact(v,['status'])&&oneOf(v.status,['invalid','not_found','stale','closed','too_large']))return {status:v.status as 'invalid'|'not_found'|'stale'|'closed'|'too_large'};
   return fail();
 }
+
+// STEP 06D-2: approve an open proposal as a whole. The approver confirms every item's minimum role;
+// the browser never supplies an actor, a status or any knowledge content.
+export type ReviewApprovalRole="owner"|"admin"|"staff"|"public";
+export type ReviewApprovalItem={itemId:string;minimumRole:ReviewApprovalRole};
+export type ReviewApprovalRequest={clientId:string;reviewId:string;requestVersion:string;requestId:string;items:ReviewApprovalItem[]};
+export const REVIEW_APPROVAL_MAX_ITEMS=50;
+export function parseReviewApprovalRequest(v:unknown):ReviewApprovalRequest|null {
+  if(!record(v)||!exact(v,['clientId','reviewId','requestVersion','requestId','items'])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.reviewId)||!validKnowledgeCursor(v.requestId)||!version(v.requestVersion)||!Array.isArray(v.items)||v.items.length<1||v.items.length>REVIEW_APPROVAL_MAX_ITEMS)return null;
+  const items:ReviewApprovalItem[]=[],seen=new Set<string>();
+  for(const i of v.items){
+    if(!record(i)||!exact(i,['itemId','minimumRole'])||!validKnowledgeCursor(i.itemId)||seen.has(i.itemId)||!oneOf(i.minimumRole,roles))return null;
+    seen.add(i.itemId);items.push({itemId:i.itemId,minimumRole:i.minimumRole as ReviewApprovalRole});
+  }
+  return {clientId:v.clientId,reviewId:v.reviewId,requestVersion:v.requestVersion,requestId:v.requestId,items};
+}
+export const approvalStaleReasons=['version','category','target','duplicate','knowledge_changed'] as const;
+export const approvalBlockReasons=['format','uncertain','kind','category'] as const;
+export type ReviewApprovalResult=
+  {status:'ok';result:'approved';requestVersion:string;created:number;updated:number;categoriesCreated:number}
+  |{status:'ok';result:'already_done'}
+  |{status:'invalid'|'not_found'|'closed'|'too_large'}
+  |{status:'stale';reason:typeof approvalStaleReasons[number];itemId:string|null}
+  |{status:'not_approvable';reason:typeof approvalBlockReasons[number];itemId:string};
+const count=(v:unknown,max:number)=>typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=max;
+export function parseReviewApprovalResult(v:unknown,request:ReviewApprovalRequest):ReviewApprovalResult {
+  const fail=():never=>{throw Error('REVIEW_APPROVAL_INVALID_RESULT');};
+  if(!record(v))return fail();
+  const n=request.items.length, ids=new Set(request.items.map(i=>i.itemId));
+  if(v.status==='ok'){
+    if(v.result==='approved'&&exact(v,['status','result','requestVersion','created','updated','categoriesCreated'])&&version(v.requestVersion)&&BigInt(v.requestVersion)===BigInt(request.requestVersion)+BigInt(1)&&count(v.created,n)&&count(v.updated,n)&&(v.created as number)+(v.updated as number)===n&&count(v.categoriesCreated,v.created as number))
+      return {status:'ok',result:'approved',requestVersion:v.requestVersion,created:v.created as number,updated:v.updated as number,categoriesCreated:v.categoriesCreated as number};
+    if(v.result==='already_done'&&exact(v,['status','result']))return {status:'ok',result:'already_done'};
+    return fail();
+  }
+  if(exact(v,['status'])&&oneOf(v.status,['invalid','not_found','closed','too_large']))return {status:v.status as 'invalid'|'not_found'|'closed'|'too_large'};
+  if(v.status==='stale'&&exact(v,['status','reason'])&&v.reason==='version')return {status:'stale',reason:'version',itemId:null};
+  if(v.status==='stale'&&exact(v,['status','reason','itemId'])&&oneOf(v.reason,approvalStaleReasons)&&v.reason!=='version'&&typeof v.itemId==='string'&&ids.has(v.itemId))return {status:'stale',reason:v.reason as typeof approvalStaleReasons[number],itemId:v.itemId};
+  if(v.status==='not_approvable'&&exact(v,['status','reason','itemId'])&&oneOf(v.reason,approvalBlockReasons)&&typeof v.itemId==='string'&&ids.has(v.itemId))return {status:'not_approvable',reason:v.reason as typeof approvalBlockReasons[number],itemId:v.itemId};
+  return fail();
+}
