@@ -1,4 +1,5 @@
 import ToolsContent from "@/app/_components/tools-content";
+import ToolsModeToggle from "@/app/_components/tools-mode-toggle";
 import ToolsImageResize from "@/app/_components/tools-image-resize";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 
 export default function ToolsImageResizePage(): ReactNode {
   return (
-    <ToolsContent id="tools-image-resize" title="이미지 크기 조절">
+    <ToolsContent id="tools-image-resize" title="이미지 크기 조절" headerAction={<ToolsModeToggle />}>
       <div className={`flex flex-col gap-10 pb-16`}>
         {/* 이미지 크기 조절 콘텐츠 */}
         <ToolsImageResize />

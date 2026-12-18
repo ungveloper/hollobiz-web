@@ -1,4 +1,5 @@
 import ToolsContent from "@/app/_components/tools-content";
+import ToolsModeToggle from "@/app/_components/tools-mode-toggle";
 import ToolsImageCrop from "@/app/_components/tools-image-crop";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 
 export default function ToolsImageCropPage(): ReactNode {
   return (
-    <ToolsContent id="tools-image-crop" title="이미지 자르기">
+    <ToolsContent id="tools-image-crop" title="이미지 자르기" headerAction={<ToolsModeToggle />}>
       <div className={`flex flex-col gap-10 pb-16`}>
         {/* 이미지 자르기 콘텐츠 */}
         <ToolsImageCrop />

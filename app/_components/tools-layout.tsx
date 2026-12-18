@@ -2,6 +2,7 @@ import CommonFooter from "@/app/_components/common-footer";
 import CommonHeader from "@/app/_components/common-header";
 import CommonSidebar from "@/app/_components/common-sidebar";
 import CommonSidebarLayout from "@/app/_components/common-sidebar-layout";
+import ToolsModeDialog from "@/app/_components/tools-mode-dialog";
 import ToolsOverlay from "@/app/_components/tools-overlay";
 import { RECENT_CHAT_PREVIEWS } from "@/app/_data/tools-navs";
 import type { ReactNode } from "react";
@@ -74,6 +75,8 @@ export default function ToolsLayout({
       }
     >
       {children}
+      {/* 처음 방문 시 화면 방식 선택(브라우저에 기억) */}
+      <ToolsModeDialog />
     </CommonSidebarLayout>
   );
 
