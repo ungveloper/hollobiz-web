@@ -19,10 +19,10 @@ test('registration name safely encoded',()=>{const name="고객'; DROP SCHEMA pl
 test('registration rejects invalid names',()=>{for(const name of ['', ' a','a ','a\u0000','a\n','a'.repeat(121)])assert.throws(()=>register('abc',name))});
 test('checksums match templates',()=>{for(const [key,path] of [['knowledge','./knowledge-v1/01-knowledge.sql'],['billing','./billing-v2/01-bootstrap.sql']])assert.equal(checksums[key],createHash('sha256').update(readFileSync(new URL(path,import.meta.url))).digest('hex'));assert.ok(h.includes(checksums.knowledge));assert.ok(r.includes(checksums.billing))});
 test('no unresolved placeholders and single top-level transaction',()=>{for(const s of [h,c,n,r]){assert.doesNotMatch(s,/__CLIENT_ID__|__KNOWLEDGE_HASH__|REPLACE_CLIENT_ID/);assert.equal(count(s,/^begin isolation level read committed;/gm),1);assert.equal(count(s,/^commit;/gm),1)}});
-test('private schemas use default-deny RLS/ACL',()=>{for(const s of [h,c,n]){assert.match(s,/alter table %I\.%I enable row level security/);assert.match(s,/revoke all on all tables in schema ai_knowledge from public, anon, authenticated, service_role/);assert.match(s,/has_any_column_privilege\(r.oid,c.oid/);assert.match(s,/has_function_privilege\(r.oid,p.oid/);if(s!==n)assert.doesNotMatch(s,/create policy[^\n]* on ai_knowledge\./i);else assert.equal(count(s,/create policy[^\n]* on ai_knowledge\./gi),60)}assert.match(h,/revoke all on all tables in schema platform/)});
+test('private schemas use default-deny RLS/ACL',()=>{for(const s of [h,c,n]){assert.match(s,/alter table %I\.%I enable row level security/);assert.match(s,/revoke all on all tables in schema ai_knowledge from public, anon, authenticated, service_role/);assert.match(s,/has_any_column_privilege\(r.oid,c.oid/);assert.match(s,/has_function_privilege\(r.oid,p.oid/);if(s!==n)assert.doesNotMatch(s,/create policy[^\n]* on ai_knowledge\./i);else assert.equal(count(s,/create policy[^\n]* on ai_knowledge\./gi),68)}assert.match(h,/revoke all on all tables in schema platform/)});
 test('all knowledge tables fixed to exact tenant',()=>{for(const [s,id] of [[h,'hollobiz'],[c,'cheongmaek'],[n,'sample_client']])assert.equal(count(s,new RegExp(`check\\(client_id='${id}'\\)`,'g'))>=15,true)});
 test('revision pointers and tenant composite FKs present',()=>{for(const key of ['categories_revision_fk','attributes_revision_fk','knowledge_revision_fk','relations_revision_fk'])assert.match(n,new RegExp(key));assert.match(n,/foreign key\(client_id,conversation_id,source_message_id\)/);assert.match(n,/message_billing_tenant/);assert.match(h,/shared_entries_revision_fk/)});
-test('fresh roles NOLOGIN and executor owns functions',()=>{assert.equal(count(n,/create role %I nologin nosuperuser/g),16);assert.match(n,/alter function %s owner to %I/);assert.equal(count(n,/security definer set search_path=pg_catalog,pg_temp/g),30);assert.match(n,/alter function ai_knowledge\.check_learning_pending_v1\(text,uuid\) owner to sample_client_match_exec;/);assert.match(n,/alter function ai_knowledge\.record_learning_draft_v4\(text,uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,jsonb\) owner to sample_client_conv_exec;/);assert.match(n,/revoke all on function ai_knowledge\.check_learning_pending_v1\(text,uuid\) from public,anon,authenticated,service_role,supabase_auth_admin;/);assert.match(n,/revoke all on function ai_knowledge\.record_learning_draft_v4\(text,uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,jsonb\) from public,anon,authenticated,service_role,supabase_auth_admin;/);assert.match(n,/grant execute on function ai_knowledge\.check_learning_pending_v1\(text,uuid\) to sample_client_conv_exec;/);assert.match(n,/revoke create on schema ai_billing/);assert.match(n,/has_any_column_privilege\(w,'ai_billing.requests','INSERT,UPDATE,REFERENCES'\)/)});
+test('fresh roles NOLOGIN and executor owns functions',()=>{assert.equal(count(n,/create role %I nologin nosuperuser/g),17);assert.match(n,/alter function %s owner to %I/);assert.equal(count(n,/security definer set search_path=pg_catalog,pg_temp/g),32);assert.match(n,/alter function ai_knowledge\.check_learning_pending_v1\(text,uuid\) owner to sample_client_match_exec;/);assert.match(n,/alter function ai_knowledge\.record_learning_draft_v4\(text,uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,jsonb\) owner to sample_client_conv_exec;/);assert.match(n,/revoke all on function ai_knowledge\.check_learning_pending_v1\(text,uuid\) from public,anon,authenticated,service_role,supabase_auth_admin;/);assert.match(n,/revoke all on function ai_knowledge\.record_learning_draft_v4\(text,uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,jsonb\) from public,anon,authenticated,service_role,supabase_auth_admin;/);assert.match(n,/grant execute on function ai_knowledge\.check_learning_pending_v1\(text,uuid\) to sample_client_conv_exec;/);assert.match(n,/revoke create on schema ai_billing/);assert.match(n,/has_any_column_privilege\(w,'ai_billing.requests','INSERT,UPDATE,REFERENCES'\)/)});
 test('fresh guards and transactional synthetic rollback',()=>{assert.match(n,/not a fresh customer project/);assert.match(n,/intentional test rollback/);assert.match(n,/exception when sqlstate 'P0312'/);assert.match(n,/unexpected billing seed rows/);assert.match(n,/BUDGET_UNCONFIGURED/);assert.match(n,/BUDGET_EXCEEDED/)});
 test('new installs never activate customers or provision credentials',()=>{assert.match(h,/'provisioning'/);assert.match(r,/'DRAFT ONLY'/);assert.doesNotMatch(n,/alter role[^;]*login\b/i);assert.doesNotMatch(r,/insert into platform\.platform_admins/i);assert.doesNotMatch(h,/insert into platform\.client_connections/i)});
 
@@ -162,8 +162,8 @@ test('fresh approval with edits: v2 owned by the same executor, no new role, gra
  assert.ok(n.indexOf('create function ai_knowledge.approve_review_v2(')>n.indexOf('create function ai_knowledge.approve_review_v1('));
  assert.match(n,/exception when sqlstate 'P0613'/);
  assert.equal(count(n,/create policy review_approval_(?:read|update|insert) on ai_knowledge\./g),17);
- // 06D-3 added no role; 06E-1 adds the history reader (16 in total).
- assert.equal(count(n,/create role %I nologin nosuperuser/g),16);
+ // 06D-3 added no role; 06E-1 adds the history reader, 06E-2 the restore executor (17 in total).
+ assert.equal(count(n,/create role %I nologin nosuperuser/g),17);
 });
 
 test('fresh review history: read-only executor, seven SELECT policies, exact column grants, two stable functions',()=>{
@@ -181,4 +181,23 @@ test('fresh review history: read-only executor, seven SELECT policies, exact col
  assert.match(n,/revoke create on schema ai_knowledge from sample_client_history_exec/);
  assert.match(n,/exception when sqlstate 'P0614'/);
  assert.ok(n.indexOf('create function ai_knowledge.read_review_history_v1(')>n.indexOf('create function ai_knowledge.approve_review_v2('));
+});
+
+test('fresh knowledge restore: own executor, eight policies, append-only revision insert, CAS pointer update',()=>{
+ for(const f of ['read_knowledge_revisions_v1','restore_knowledge_revision_v1']){
+  assert.equal(count(n,new RegExp(`^create function ai_knowledge\\.${f}\\(`,'gm')),1);
+  assert.match(n,new RegExp(`alter function ai_knowledge\\.${f}[^;]+owner to sample_client_restore_exec`));
+  assert.match(n,new RegExp(`grant execute on function ai_knowledge\\.${f}[^;]+to sample_client_conv_write`));
+  assert.match(n,new RegExp(`revoke all on function ai_knowledge\\.${f}[^;]+from public,anon,authenticated,service_role,supabase_auth_admin`));
+ }
+ assert.equal(count(n,/create policy knowledge_restore_(?:read|update|insert) on ai_knowledge\./g),8);
+ assert.doesNotMatch(n,/create policy knowledge_restore_[a-z]+ on ai_knowledge\.[a-z_]+ for (?:delete|all)/);
+ assert.doesNotMatch(n,/grant (?:delete|truncate|references|trigger)[^;]* to sample_client_restore_exec/i);
+ assert.match(n,/grant update\(current_revision_no,updated_at\) on ai_knowledge\.knowledge_entries to sample_client_restore_exec;/);
+ assert.equal(count(n,/^grant update\([^)]+\) on ai_knowledge\.[a-z_]+ to sample_client_restore_exec;$/gm),1);
+ assert.equal(count(n,/^grant insert\([^)]+\) on ai_knowledge\.(?:knowledge_revisions|audit_events) to sample_client_restore_exec;$/gm),2);
+ assert.match(n,/create unique index knowledge_restore_once_idx on ai_knowledge\.audit_events\(client_id,correlation_id\) where action='knowledge\.revision\.restore'/);
+ assert.match(n,/revoke create on schema ai_knowledge from sample_client_restore_exec/);
+ assert.match(n,/exception when sqlstate 'P0615'/);
+ assert.ok(n.indexOf('create function ai_knowledge.read_knowledge_revisions_v1(')>n.indexOf('create function ai_knowledge.read_review_history_v1('));
 });

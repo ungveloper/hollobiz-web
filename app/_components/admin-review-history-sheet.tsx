@@ -1,6 +1,7 @@
 "use client";
 
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
+import AdminKnowledgeVersions from "@/app/_components/admin-knowledge-versions";
 import {
   actorLabel, formatKst, historyCurrentLabel, historyDetailRequestBody, historyResultLabels, intentLabels, label, operationLabels, parseHistoryDetail,
   proposedFact, reviewErrorMessage, reviewKindLabels, roleLabels, snapshotText, targetTypeLabels,
@@ -14,7 +15,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Spinner } from "@/app/_shadcn/components/ui/spinner";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-// STEP 06E-1: read-only history detail. Stored text is untrusted and rendered as React text only.
+// STEP 06E-1: read-only history detail (06E-2 adds the version list and restore of one approved entry). Stored text is untrusted and rendered as React text only.
 function TextBlock({ children, muted }: { children: ReactNode; muted?: boolean }) {
   return <p className={`max-h-60 overflow-auto rounded-md border p-2.5 text-sm whitespace-pre-wrap break-words ${muted ? "bg-muted/40 text-muted-foreground" : "bg-background"}`}>{children}</p>;
 }
@@ -31,7 +32,7 @@ function Revision({ title, value }: { title: string; value: ReviewHistoryRevisio
     </div>
   );
 }
-function Item({ item, index }: { item: ReviewHistoryItem; index: number }) {
+function Item({ item, index, onVersions }: { item: ReviewHistoryItem; index: number; onVersions: (entryId: string) => void }) {
   const fact = proposedFact(item.proposedSnapshot);
   const r = item.result;
   return (
@@ -54,6 +55,7 @@ function Item({ item, index }: { item: ReviewHistoryItem; index: number }) {
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>현재 상태</span>
             <Badge variant={historyCurrentLabel(r).variant}>{historyCurrentLabel(r).label}</Badge>
+            <Button variant="outline" size="sm" type="button" className="ml-auto" onClick={() => onVersions(r.entryId)}>버전 기록</Button>
           </div>
         </div>
       )}
@@ -82,6 +84,8 @@ export default function AdminReviewHistorySheet({ clientId, clientName, kind, ro
   const [detail, setDetail] = useState<ReviewHistoryDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // STEP 06E-2: version list of one approved entry, shown in place of the record; returning reloads the record.
+  const [versions, setVersions] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     controller.current?.abort();
@@ -124,9 +128,10 @@ export default function AdminReviewHistorySheet({ clientId, clientName, kind, ro
           </div>
         </SheetHeader>
         <div className="grid min-h-0 flex-1 auto-rows-min gap-5 overflow-y-auto overscroll-contain px-4 pb-4">
+          {versions ? <AdminKnowledgeVersions clientId={clientId} entryId={versions} me={me} onBack={() => { setVersions(null); void load(); }} /> : (<>
           <Alert>
             <AlertDescription>
-              이미 처리된 기록이며 이 화면에서는 바꿀 수 없습니다. ‘현재 상태’는 조회한 시점의 정보입니다.
+              이미 처리된 기록이며 처리 결과는 바꿀 수 없습니다. ‘현재 상태’는 조회한 시점의 정보이며, 승인된 지식은 ‘버전 기록’에서 이전 버전으로 복원할 수 있습니다.
             </AlertDescription>
           </Alert>
           <span role="status" className="sr-only">{loading ? "처리 기록을 불러오는 중입니다." : ""}</span>
@@ -171,16 +176,17 @@ export default function AdminReviewHistorySheet({ clientId, clientName, kind, ro
                           {detail.result === "approved" ? "AI 제안 원문과 실제로 승인 지식에 반영된 내용을 함께 보여 줍니다." : "반려된 제안은 승인 지식에 반영되지 않았습니다."}
                         </p>
                       </div>
-                      {detail.items.map((item, index) => <Item key={item.itemId} item={item} index={index} />)}
+                      {detail.items.map((item, index) => <Item key={item.itemId} item={item} index={index} onVersions={setVersions} />)}
                     </section>
                   </>
                 )}
               </>
             )}
           </div>
+          </>)}
         </div>
         <SheetFooter className="shrink-0 flex-row justify-end gap-2">
-          <Button variant="outline" size="sm" type="button" disabled={loading} onClick={() => void load()}>
+          <Button variant="outline" size="sm" type="button" disabled={loading || versions !== null} onClick={() => void load()}>
             {loading && <Spinner aria-hidden="true" />}
             다시 조회
           </Button>

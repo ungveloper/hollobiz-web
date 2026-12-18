@@ -12,7 +12,7 @@ type Failure={ok:false;status:number;code:string};
 const fail=(status:number,code:string):Failure=>({ok:false,status,code});
 // STEP 06E-1: same release rules as the queue and detail reads (06B). Platform root, central runtime lock, runtime gate and
 // writer identity are checked before the tenant read and again before anything is released.
-async function withReviewRead<T>(id:string,actor:string,verifyRoot:()=>Promise<boolean>,signal:AbortSignal,unavailable:string,read:(writer:ConversationWriter)=>Promise<T>):Promise<Failure|{ok:true;value:T}> {
+export async function withReviewRead<T>(id:string,actor:string,verifyRoot:()=>Promise<boolean>,signal:AbortSignal,unavailable:string,read:(writer:ConversationWriter)=>Promise<T>):Promise<Failure|{ok:true;value:T}> {
   if(signal.aborted)return fail(408,"REQUEST_ABORTED");
   try{
     if(!await verifyRoot())return fail(401,"UNAUTHORIZED");

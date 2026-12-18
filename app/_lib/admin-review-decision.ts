@@ -13,7 +13,7 @@ const fail=(status:number,code:string):Failure=>({ok:false,status,code});
 // Shared by reject/resolve (06D-1) and approve (06D-2): platform root, central runtime lock, runtime gate and
 // writer identity are rechecked before the single tenant write. Once the write runs, its outcome is reported
 // even if the request is later aborted; the browser keeps the same requestId so a retry is an idempotent replay.
-async function withReviewWrite<T>(id:string,actor:string,verifyRoot:()=>Promise<boolean>,signal:AbortSignal,unavailable:string,write:(writer:ConversationWriter)=>Promise<T>):Promise<Failure|{ok:true;value:T}> {
+export async function withReviewWrite<T>(id:string,actor:string,verifyRoot:()=>Promise<boolean>,signal:AbortSignal,unavailable:string,write:(writer:ConversationWriter)=>Promise<T>):Promise<Failure|{ok:true;value:T}> {
   if(signal.aborted)return fail(408,"REQUEST_ABORTED");
   try{
     if(!await verifyRoot())return fail(401,"UNAUTHORIZED");

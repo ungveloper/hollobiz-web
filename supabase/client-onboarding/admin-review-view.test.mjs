@@ -105,12 +105,12 @@ test('display helpers: KST time, opaque JSON text and safe labels',()=>{
 });
 
 test('review screen: no HTML injection, logging or storage; approve (with item edits)/reject/handled only, no separate edit endpoint',()=>{
-  const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_components/admin-review-history-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
+  const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_components/admin-review-history-sheet.tsx','app/_components/admin-knowledge-versions.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
   for(const f of files){
     const s=read(f);
     for(const banned of ['dangerouslySetInnerHTML','innerHTML','console.','localStorage','sessionStorage','eval(','new Function','streamdown','Markdown'])assert.ok(!s.includes(banned),`${f} contains ${banned}`);
     const urls=[...s.matchAll(/["'`](\/api\/[^"'`]+)["'`]/g)].map(m=>m[1]);
-    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision','/api/admin/review-approval','/api/admin/review-history','/api/admin/review-history-detail'].includes(u),`${f} calls ${u}`);
+    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision','/api/admin/review-approval','/api/admin/review-history','/api/admin/review-history-detail','/api/admin/knowledge-revisions','/api/admin/knowledge-restore'].includes(u),`${f} calls ${u}`);
     const code=s.replace(/\/\/.*$/gm,'');
     assert.ok(!/수정하기|편집|edit(?:Review|Proposal)|review-edit/.test(code),`${f} contains an edit action`);
     assert.ok(!/method:\s*["'](PUT|PATCH|DELETE)["']/.test(code),`${f} uses a mutating method`);
@@ -123,7 +123,13 @@ test('review screen: no HTML injection, logging or storage; approve (with item e
   // STEP 06E-1: the history sheet is read only: one history detail call, no decision or approval call, no request ID.
   const history=read('app/_components/admin-review-history-sheet.tsx');
   assert.equal([...history.matchAll(/\/api\/admin\/review-history-detail/g)].length,1);
-  assert.ok(!/review-decision|review-approval|randomUUID/.test(history));
+  assert.ok(!/review-decision|review-approval|knowledge-restore|randomUUID/.test(history));
+  // STEP 06E-2: restore lives in the version list only: one list call, one restore call, one request ID per attempt.
+  const versions=read('app/_components/admin-knowledge-versions.tsx');
+  assert.equal([...versions.matchAll(/\/api\/admin\/knowledge-revisions/g)].length,1);
+  assert.equal([...versions.matchAll(/\/api\/admin\/knowledge-restore/g)].length,1);
+  assert.equal([...versions.matchAll(/crypto\.randomUUID\(\)/g)].length,1);
+  assert.ok(!/review-decision|review-approval/.test(versions));
   assert.match(read('app/_components/admin-layout.tsx'),/href: "\/admin\/reviews"/);
 });
 
@@ -242,4 +248,22 @@ test('history detail: approved before/after, rejected reason, overflow source; i
     assert.equal(v.parseHistoryDetail({...base,history:{...base.history,...h}},'hollobiz','proposal',hrow(1)),null,JSON.stringify(h));
   assert.equal(v.parseHistoryDetail({...overflow,history:{...overflow.history,source:null}},'hollobiz','overflow',hrow(1,'overflow')),null);
   assert.equal(v.actorLabel(uuid(900),uuid(900)),'나');assert.equal(v.actorLabel(uuid(900),uuid(901)),'다른 관리자 (00000000)');assert.equal(v.actorLabel(uuid(900),null),'다른 관리자 (00000000)');
+});
+
+test('knowledge versions: list and restore bodies, current revision required, restore CAS result checked',()=>{
+  assert.deepEqual(v.knowledgeRevisionsRequestBody('hollobiz',uuid(50)),{clientId:'hollobiz',entryId:uuid(50)});
+  assert.deepEqual(v.knowledgeRestoreRequestBody('hollobiz',uuid(50),3,1,uuid(77)),{clientId:'hollobiz',entryId:uuid(50),expectedRevisionNo:3,restoreRevisionNo:1,requestId:uuid(77)});
+  const r=(n,extra={})=>({revisionNo:n,title:'t',content:'<b>c</b>',minimumRole:'public',approvedBy:uuid(9),approvedAt:'2026-12-18T01:00:00.123456Z',restoredFrom:null,...extra});
+  const ok={ok:true,clientId:'hollobiz',entry:{entryId:uuid(50),status:'active',currentRevisionNo:2,categoryName:null,revisions:[r(2,{restoredFrom:{revisionNo:1,fromRevisionNo:1}}),r(1)]}};
+  const parsed=v.parseKnowledgeVersions(ok,'hollobiz',uuid(50));
+  assert.equal(parsed.revisions[0].restoredFrom.revisionNo,1);assert.equal(parsed.revisions[1].content,'<b>c</b>');
+  for(const bad of [{...ok,clientId:'cheongmaek'},{...ok,entry:{...ok.entry,entryId:uuid(51)}},{...ok,entry:{...ok.entry,currentRevisionNo:3}},{...ok,entry:{...ok.entry,status:'draft'}},{...ok,entry:{...ok.entry,revisions:[]}},{...ok,entry:{...ok.entry,revisions:[r(2,{content:null})]}},{...ok,ok:false}])
+    assert.equal(v.parseKnowledgeVersions(bad,'hollobiz',uuid(50)),null);
+  assert.deepEqual(v.parseKnowledgeRestore({ok:true,clientId:'hollobiz',entryId:uuid(50),result:'restored',revisionNo:4},'hollobiz',uuid(50),3),{result:'restored',revisionNo:4});
+  assert.equal(v.parseKnowledgeRestore({ok:true,clientId:'hollobiz',entryId:uuid(50),result:'restored',revisionNo:5},'hollobiz',uuid(50),3),null);
+  assert.equal(v.parseKnowledgeRestore({ok:true,clientId:'hollobiz',entryId:uuid(51),result:'restored',revisionNo:4},'hollobiz',uuid(50),3),null);
+  assert.match(v.restoreFailureMessage({ok:false,code:'KNOWLEDGE_RESTORE_STALE',reason:'revision',currentRevisionNo:5}),/다른 버전으로 바뀌었습니다/);
+  assert.match(v.restoreFailureMessage({ok:false,code:'KNOWLEDGE_NOT_RESTORABLE',reason:'same'}),/현재 버전과 내용이 같아/);
+  assert.equal(v.restoreFailureMessage({ok:false,code:'KNOWLEDGE_RESTORE_STALE',reason:'constructor'}),null);
+  assert.match(v.reviewErrorMessage('KNOWLEDGE_RESTORE_UNAVAILABLE'),/중복 없이/);
 });

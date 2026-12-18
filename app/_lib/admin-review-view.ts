@@ -110,6 +110,11 @@ const errorMessages: Record<string, string> = {
   REVIEW_NOT_APPROVABLE: "이 제안에는 그대로 승인할 수 없는 항목이 있습니다. ‘내용 수정’으로 고쳐 승인하거나 반려해 주세요.",
   REVIEW_HISTORY_UNAVAILABLE: "처리 이력을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
   REVIEW_HISTORY_NOT_FOUND: "처리 기록을 찾을 수 없습니다. 목록을 새로고침해 주세요.",
+  KNOWLEDGE_NOT_FOUND: "승인 지식을 찾을 수 없습니다. 처리 기록을 다시 조회해 주세요.",
+  KNOWLEDGE_REVISIONS_UNAVAILABLE: "버전 기록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  KNOWLEDGE_REVISIONS_TOO_LARGE: "버전이 너무 많거나 내용이 커서 이 화면에서 표시할 수 없습니다.",
+  KNOWLEDGE_RESTORE_UNAVAILABLE: "복원 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
+  KNOWLEDGE_RESTORE_REJECTED: "복원할 수 없는 상태입니다. 버전 기록을 다시 조회해 주세요.",
 };
 export function reviewErrorMessage(code: unknown, fallback = "요청을 처리하지 못했습니다. 다시 시도해 주세요.") {
   return typeof code === "string" && Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
@@ -479,4 +484,51 @@ export function historyCurrentLabel(o: Extract<ReviewHistoryOutcome, { state: "r
   if (o.entryStatus !== "active" || o.currentRevisionNo === null) return { label: "비활성", variant: "outline" };
   if (o.currentRevisionNo === o.revisionNo) return { label: "현재 적용 중", variant: "secondary" };
   return { label: `이후 변경됨 (현재 ${o.currentRevisionNo}번째 버전)`, variant: "destructive" };
+}
+
+// STEP 06E-2: version list of one approved entry and restore of an earlier revision (appended as a new revision).
+export type KnowledgeVersion = { revisionNo: number; title: string; content: string; minimumRole: string; approvedBy: string; approvedAt: string; restoredFrom: { revisionNo: number; fromRevisionNo: number } | null };
+export type KnowledgeVersions = { entryId: string; status: "active" | "archived"; currentRevisionNo: number; categoryName: string | null; revisions: KnowledgeVersion[] };
+export function knowledgeRevisionsRequestBody(clientId: string, entryId: string) {
+  return { clientId, entryId };
+}
+export function knowledgeRestoreRequestBody(clientId: string, entryId: string, expectedRevisionNo: number, restoreRevisionNo: number, requestId: string) {
+  return { clientId, entryId, expectedRevisionNo, restoreRevisionNo, requestId };
+}
+export function parseKnowledgeVersions(v: unknown, clientId: string, entryId: string): KnowledgeVersions | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || !record(v.entry)) return null;
+  const e = v.entry;
+  if (e.entryId !== entryId || !(e.status === "active" || e.status === "archived") || !positiveInt(e.currentRevisionNo) || !nullableText(e.categoryName) || !Array.isArray(e.revisions) || e.revisions.length === 0) return null;
+  const revisions: KnowledgeVersion[] = [];
+  for (const r of e.revisions) {
+    if (!record(r) || !positiveInt(r.revisionNo) || !text(r.title) || !text(r.content) || !text(r.minimumRole) || !text(r.approvedBy) || !text(r.approvedAt)) return null;
+    let restoredFrom: KnowledgeVersion["restoredFrom"] = null;
+    if (r.restoredFrom !== null) {
+      if (!record(r.restoredFrom) || !positiveInt(r.restoredFrom.revisionNo) || !positiveInt(r.restoredFrom.fromRevisionNo)) return null;
+      restoredFrom = { revisionNo: r.restoredFrom.revisionNo, fromRevisionNo: r.restoredFrom.fromRevisionNo };
+    }
+    revisions.push({ revisionNo: r.revisionNo, title: r.title, content: r.content, minimumRole: r.minimumRole, approvedBy: r.approvedBy, approvedAt: r.approvedAt, restoredFrom });
+  }
+  if (!revisions.some(r => r.revisionNo === e.currentRevisionNo)) return null;
+  return { entryId, status: e.status, currentRevisionNo: e.currentRevisionNo, categoryName: e.categoryName, revisions };
+}
+export function parseKnowledgeRestore(v: unknown, clientId: string, entryId: string, expectedRevisionNo: number): { result: "restored" | "already_done"; revisionNo: number } | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || v.entryId !== entryId || !(v.result === "restored" || v.result === "already_done") || v.revisionNo !== expectedRevisionNo + 1) return null;
+  return { result: v.result, revisionNo: v.revisionNo };
+}
+const restoreStaleMessages: Record<string, string> = {
+  revision: "그 사이에 이 지식이 다른 버전으로 바뀌었습니다. 버전 기록을 다시 조회한 뒤 복원해 주세요.",
+  status: "이 지식은 현재 활성 상태가 아니어서 복원할 수 없습니다.",
+  category: "이 지식의 카테고리가 현재 활성 상태가 아니어서 복원할 수 없습니다.",
+  duplicate: "복원하려는 내용이 다른 승인 지식의 현재 내용과 같습니다. 중복이 생기므로 복원할 수 없습니다.",
+};
+const restoreBlockMessages: Record<string, string> = {
+  revision: "현재 버전보다 이전 버전만 복원할 수 있습니다.",
+  same: "선택한 버전이 현재 버전과 내용이 같아 복원할 필요가 없습니다.",
+};
+export function restoreFailureMessage(v: unknown): string | null {
+  if (!record(v) || !text(v.reason)) return null;
+  if (v.code === "KNOWLEDGE_RESTORE_STALE" && Object.hasOwn(restoreStaleMessages, v.reason)) return restoreStaleMessages[v.reason];
+  if (v.code === "KNOWLEDGE_NOT_RESTORABLE" && Object.hasOwn(restoreBlockMessages, v.reason)) return restoreBlockMessages[v.reason];
+  return null;
 }
