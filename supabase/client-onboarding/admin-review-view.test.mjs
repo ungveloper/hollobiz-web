@@ -104,19 +104,20 @@ test('display helpers: KST time, opaque JSON text and safe labels',()=>{
   assert.equal(v.shortId(uuid(1)),'00000000');
 });
 
-test('review screen: no HTML injection, logging or storage; only reject/handled decisions, never approve or edit',()=>{
+test('review screen: no HTML injection, logging or storage; approve/reject/handled only, never edit',()=>{
   const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
   for(const f of files){
     const s=read(f);
     for(const banned of ['dangerouslySetInnerHTML','innerHTML','console.','localStorage','sessionStorage','eval(','new Function','streamdown','Markdown'])assert.ok(!s.includes(banned),`${f} contains ${banned}`);
     const urls=[...s.matchAll(/["'`](\/api\/[^"'`]+)["'`]/g)].map(m=>m[1]);
-    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision'].includes(u),`${f} calls ${u}`);
+    for(const u of urls)assert.ok(['/api/admin/clients','/api/admin/review-queue','/api/admin/review-detail','/api/admin/review-decision','/api/admin/review-approval'].includes(u),`${f} calls ${u}`);
     const code=s.replace(/\/\/.*$/gm,'');
-    assert.ok(!/approve(?!d)|승인하기|수정하기|승인 확정/.test(code),`${f} contains an approve or edit action`);
+    assert.ok(!/수정하기|편집|edit(?:Review|Proposal)|review-edit/.test(code),`${f} contains an edit action`);
     assert.ok(!/method:\s*["'](PUT|PATCH|DELETE)["']/.test(code),`${f} uses a mutating method`);
   }
   const sheet=read('app/_components/admin-review-sheet.tsx');
   assert.equal([...sheet.matchAll(/\/api\/admin\/review-decision/g)].length,1);
+  assert.equal([...sheet.matchAll(/\/api\/admin\/review-approval/g)].length,1);
   assert.match(sheet,/crypto\.randomUUID\(\)/);
   assert.match(read('app/(page)/admin/reviews/page.tsx'),/if \(!\(await getAdminSession\(\)\)\) redirect\("\/admin"\)/);
   assert.match(read('app/_components/admin-layout.tsx'),/href: "\/admin\/reviews"/);
@@ -141,4 +142,39 @@ test('decision result must match the client, kind and row',()=>{
   assert.equal(v.parseDecision({...ok,result:'already_done',requestVersion:null},'hollobiz','proposal',row(1)),'already_done');
   for(const bad of [{...ok,clientId:'cheongmaek'},{...ok,reviewId:uuid(2)},{...ok,result:'approved'},{...ok,kind:'overflow'},{...ok,ok:false},null])assert.equal(v.parseDecision(bad,'hollobiz','proposal',row(1)),null);
   assert.equal(v.reviewErrorMessage('REVIEW_ALREADY_DECIDED').includes('이미'),true);
+});
+
+// STEP 06D-2: approval preview, body and result helpers.
+const snap=(o={})=>({format:'learning_fact_v3',intent:'learning',category:{category_id:null,new_category_name:' 주차  안내 ',base_revision_no:null},fact:{evidence:'주차 2대 가능',suggested_minimum_role:'staff',uncertain:false},comparison:{kind:'new',targets:[],exactDuplicateIds:[],normalizedDuplicateIds:[],snapshotFingerprint:'a'.repeat(64)},attributes:[],...o});
+const approvalItem=(n,p=snap())=>({itemId:uuid(n),targetType:'entry',targetId:null,operation:'create',baseRevisionNo:null,beforeSnapshot:null,proposedSnapshot:p,proposedMinimumRole:'owner',requiredApprovalRole:'owner',status:'draft',referenceMode:'no_reference',targets:[]});
+test('approval preview: new fact in a new category keeps the AI role only as a default',()=>{
+  assert.deepEqual(v.approvalPreview(approvalItem(1)),{itemId:uuid(1),action:'create',content:'주차 2대 가능',category:{kind:'new',name:'주차 안내'},targetId:null,suggestedRole:'staff',block:null});
+  const up=v.approvalPreview(approvalItem(2,snap({category:{category_id:uuid(9),new_category_name:null,base_revision_no:1},comparison:{kind:'update',targets:[{entryId:uuid(8),baseRevisionNo:3}]}})));
+  assert.deepEqual([up.action,up.targetId,up.category,up.block],['update',uuid(8),{kind:'existing',id:uuid(9)},null]);
+});
+test('approval preview blocks uncertain, non new/update, new-category update and unknown formats',()=>{
+  assert.equal(v.approvalPreview(approvalItem(1,snap({fact:{evidence:'x',suggested_minimum_role:'owner',uncertain:true}}))).block,'uncertain');
+  assert.equal(v.approvalPreview(approvalItem(1,snap({fact:{evidence:'x',suggested_minimum_role:'public',uncertain:true}}))).suggestedRole,'owner');
+  for(const kind of ['duplicate','conflict','uncertain'])assert.equal(v.approvalPreview(approvalItem(1,snap({comparison:{kind,targets:[{entryId:uuid(8),baseRevisionNo:1}]}}))).block,'kind');
+  assert.equal(v.approvalPreview(approvalItem(1,snap({comparison:{kind:'update',targets:[{entryId:uuid(8),baseRevisionNo:1}]}}))).block,'category');
+  assert.equal(v.approvalPreview(approvalItem(1,snap({format:'learning_fact_v2'}))).block,'format');
+  assert.equal(v.approvalPreview({...approvalItem(1),operation:'update',targetId:uuid(3),baseRevisionNo:1}).block,'format');
+  assert.equal(v.approvalPreview(approvalItem(1,snap({fact:{evidence:'  ',suggested_minimum_role:'public',uncertain:false}}))).block,'format');
+});
+test('approval body sends exact version, requestId and one confirmed role per item',()=>{
+  assert.deepEqual(v.approvalRequestBody('hollobiz',row(1),uuid(7),[{itemId:uuid(1),minimumRole:'public',extra:1}]),{clientId:'hollobiz',reviewId:uuid(1),requestVersion:'9007199254740993',requestId:uuid(7),items:[{itemId:uuid(1),minimumRole:'public'}]});
+});
+test('approval result must match client and row; failures map to fixed text with item number',()=>{
+  const ok={ok:true,clientId:'hollobiz',reviewId:uuid(1),result:'approved',requestVersion:'2',created:2,updated:1,categoriesCreated:1};
+  assert.deepEqual(v.parseApproval(ok,'hollobiz',row(1)),{result:'approved',created:2,updated:1,categoriesCreated:1});
+  assert.equal(v.parseApproval({...ok,clientId:'other'},'hollobiz',row(1)),null);
+  assert.equal(v.parseApproval({...ok,reviewId:uuid(2)},'hollobiz',row(1)),null);
+  assert.equal(v.parseApproval({...ok,created:-1},'hollobiz',row(1)),null);
+  assert.deepEqual(v.parseApproval({ok:true,clientId:'hollobiz',reviewId:uuid(1),result:'already_done',requestVersion:null},'hollobiz',row(1)),{result:'already_done'});
+  assert.match(v.approvalDoneMessage({result:'approved',created:2,updated:1,categoriesCreated:1}),/신규 지식 2건, 수정 1건, 새 카테고리 1개/);
+  const previews=[v.approvalPreview(approvalItem(1)),v.approvalPreview(approvalItem(2))];
+  assert.match(v.approvalFailureMessage({ok:false,code:'REVIEW_APPROVAL_STALE',reason:'duplicate',itemId:uuid(2)},previews),/^항목 2: 같은 내용의 지식이 이미 승인/);
+  assert.match(v.approvalFailureMessage({ok:false,code:'REVIEW_NOT_APPROVABLE',reason:'uncertain',itemId:uuid(1)},previews),/^항목 1: /);
+  assert.equal(v.approvalFailureMessage({ok:false,code:'REVIEW_APPROVAL_STALE',reason:'<b>x</b>',itemId:uuid(1)},previews),null);
+  assert.equal(v.reviewErrorMessage('REVIEW_APPROVAL_UNAVAILABLE').includes('중복 없이'),true);
 });
