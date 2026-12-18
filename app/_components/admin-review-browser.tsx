@@ -109,7 +109,7 @@ export default function AdminReviewBrowser() {
     >
       <div className="space-y-6 pb-8">
         <p className="text-sm text-muted-foreground">
-          AI가 대화에서 만든 학습 제안과, 비교 한도를 넘어 자동 분류하지 않은 원문을 조회합니다. 상세 화면에서 제안 승인·반려와 원문 처리 완료를 할 수 있으며, 승인 전 내용 수정은 아직 지원하지 않습니다.
+          AI가 대화에서 만든 학습 제안과, 비교 한도를 넘어 자동 분류하지 않은 원문을 조회합니다. 상세 화면에서 제안을 승인(필요하면 내용 수정 후 승인)하거나 반려하고, 원문을 처리 완료할 수 있습니다.
         </p>
         {notice && (
           <Alert>

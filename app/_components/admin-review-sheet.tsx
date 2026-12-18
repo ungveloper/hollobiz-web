@@ -3,7 +3,8 @@
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
 import {
   approvalDoneMessage, approvalFailureMessage, approvalPreview, approvalRequestBody, approvalRoleHelp, approvalRoles, approvalBlockMessages, parseApproval,
-  type ApprovalPreview, type ApprovalRole,
+  approvalEditDraft, approvalEditHint, approvalEditRequest, codePointLength, APPROVAL_TEXT_MAX,
+  type ApprovalEditDraft, type ApprovalPreview, type ApprovalRole,
   comparisonLabels, decisionDoneMessages, decisionRequestBody, detailRequestBody, formatKst, normalizeReviewReason, parseDecision, REVIEW_REASON_MAX, intentLabels, label, localStatusLabels, operationLabels, parseDetail,
   referenceModeLabels, reviewErrorMessage, reviewKindLabels, reviewStatusLabels, roleLabels, shortId, snapshotText, targetTypeLabels,
   type ReviewViewDetail, type ReviewViewItem, type ReviewViewKind, type ReviewViewRow,
@@ -81,43 +82,93 @@ function Item({ item, index }: { item: ReviewViewItem; index: number }) {
   );
 }
 
-function ApprovalPanel({ previews, roles, locked, onRole }: {
+const nativeField = "w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50";
+
+// STEP 06D-3: optional approver edit for one item. The original proposal stays as it was stored.
+function ApprovalEditor({ p, draft, locked, onEdit }: { p: ApprovalPreview; draft: ApprovalEditDraft; locked: boolean; onEdit: (draft: ApprovalEditDraft) => void }) {
+  const checked = approvalEditRequest(p, draft);
+  const target = p.targets.find(t => t.entryId === draft.targetId);
+  return (
+    <div className="grid gap-2 rounded-md border border-dashed p-2">
+      <div className="grid gap-1">
+        <label htmlFor={`approval-content-${p.itemId}`} className="text-xs text-muted-foreground">승인할 내용 ({codePointLength(draft.content)}/{APPROVAL_TEXT_MAX})</label>
+        <Textarea id={`approval-content-${p.itemId}`} value={draft.content} disabled={locked} rows={3} className="min-h-16 text-sm" onChange={e => onEdit({ ...draft, content: e.target.value })} />
+      </div>
+      <fieldset className="grid gap-1" disabled={locked}>
+        <legend className="text-xs text-muted-foreground">등록 방식</legend>
+        <label className="flex items-center gap-2 text-sm"><input type="radio" name={`approval-action-${p.itemId}`} checked={draft.action === "new"} onChange={() => onEdit({ ...draft, action: "new" })} />신규 지식으로 등록</label>
+        <label className="flex items-center gap-2 text-sm"><input type="radio" name={`approval-action-${p.itemId}`} checked={draft.action === "update"} disabled={p.targets.length === 0} onChange={() => onEdit({ ...draft, action: "update", targetId: draft.targetId ?? p.targets[0]?.entryId ?? null })} />기존 지식 수정{p.targets.length === 0 && <span className="text-xs text-muted-foreground">(비교된 활성 지식 없음)</span>}</label>
+      </fieldset>
+      {draft.action === "update" ? (
+        <div className="grid gap-1">
+          <label htmlFor={`approval-target-${p.itemId}`} className="text-xs text-muted-foreground">수정할 기존 지식</label>
+          <select id={`approval-target-${p.itemId}`} value={draft.targetId ?? ""} disabled={locked} onChange={e => onEdit({ ...draft, targetId: e.target.value })} className={`h-8 ${nativeField}`}>
+            {p.targets.map(t => <option key={t.entryId} value={t.entryId}>{t.title ?? "제목 없음"} · {shortId(t.entryId)} · revision {t.revisionNo}</option>)}
+          </select>
+          {target?.content != null && <p className="max-h-20 overflow-auto rounded bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"><span className="text-muted-foreground">현재 승인 내용: </span>{target.content}</p>}
+        </div>
+      ) : p.category?.kind === "new" ? (
+        <div className="grid gap-1">
+          <label htmlFor={`approval-category-${p.itemId}`} className="text-xs text-muted-foreground">새 카테고리 이름</label>
+          <input id={`approval-category-${p.itemId}`} value={draft.categoryName} disabled={locked} onChange={e => onEdit({ ...draft, categoryName: e.target.value })} className={`h-8 ${nativeField}`} />
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">제안된 기존 카테고리에 등록됩니다.</p>
+      )}
+      {!checked.ok && <p className="text-xs text-destructive">{checked.message}</p>}
+    </div>
+  );
+}
+
+function ApprovalPanel({ previews, roles, edits, locked, onRole, onEdit }: {
   previews: ApprovalPreview[];
   roles: Record<string, ApprovalRole>;
+  edits: Record<string, ApprovalEditDraft>;
   locked: boolean;
   onRole: (itemId: string, role: ApprovalRole) => void;
+  onEdit: (itemId: string, draft: ApprovalEditDraft | null) => void;
 }) {
   return (
-    <ol className="grid max-h-[45vh] gap-2 overflow-y-auto overscroll-contain pr-1">
-      {previews.map((p, index) => (
-        <li key={p.itemId} className="grid min-w-0 gap-2 rounded-md border bg-background p-2.5 text-sm">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium">항목 {index + 1}</span>
-            {p.action && <Badge variant="secondary">{p.action === "create" ? "신규 지식 등록" : "기존 지식 수정"}</Badge>}
-            {p.category?.kind === "new" && <Badge variant="outline">새 카테고리: {p.category.name}</Badge>}
-            {p.category?.kind === "existing" && <Badge variant="outline">기존 카테고리 {shortId(p.category.id)}</Badge>}
-            {p.targetId && <Badge variant="outline">대상 {shortId(p.targetId)}</Badge>}
-          </div>
-          {p.content !== null && <p className="max-h-24 overflow-auto rounded bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words">{p.content}</p>}
-          {p.block ? (
-            <p className="text-xs text-destructive">{approvalBlockMessages[p.block]}</p>
-          ) : (
-            <div className="grid gap-1">
-              <label htmlFor={`approval-role-${p.itemId}`} className="text-xs text-muted-foreground">공개 범위 (AI 제안: {label(roleLabels, p.suggestedRole)})</label>
-              <select
-                id={`approval-role-${p.itemId}`}
-                value={roles[p.itemId] ?? p.suggestedRole}
-                disabled={locked}
-                onChange={e => onRole(p.itemId, e.target.value as ApprovalRole)}
-                className="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-              >
-                {approvalRoles.map(r => <option key={r} value={r}>{label(roleLabels, r)}</option>)}
-              </select>
-              <span className="text-xs text-muted-foreground">{approvalRoleHelp[roles[p.itemId] ?? p.suggestedRole]}</span>
+    <ol className="grid max-h-[50vh] gap-2 overflow-y-auto overscroll-contain pr-1">
+      {previews.map((p, index) => {
+        const draft = edits[p.itemId];
+        const blocked = draft ? !p.editable : p.block !== null;
+        return (
+          <li key={p.itemId} className="grid min-w-0 gap-2 rounded-md border bg-background p-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium">항목 {index + 1}</span>
+              {draft ? <Badge>내용 수정</Badge> : p.action && <Badge variant="secondary">{p.action === "create" ? "신규 지식 등록" : "기존 지식 수정"}</Badge>}
+              {p.category?.kind === "new" && <Badge variant="outline">새 카테고리: {p.category.name}</Badge>}
+              {p.category?.kind === "existing" && <Badge variant="outline">기존 카테고리 {shortId(p.category.id)}</Badge>}
+              {!draft && p.targetId && <Badge variant="outline">대상 {shortId(p.targetId)}</Badge>}
+              {p.editable && (
+                <Button variant="ghost" size="sm" type="button" className="ml-auto h-7" disabled={locked} onClick={() => onEdit(p.itemId, draft ? null : approvalEditDraft(p))}>
+                  {draft ? "수정 취소" : "내용 수정"}
+                </Button>
+              )}
             </div>
-          )}
-        </li>
-      ))}
+            {draft ? <ApprovalEditor p={p} draft={draft} locked={locked} onEdit={d => onEdit(p.itemId, d)} />
+              : p.content !== null && <p className="max-h-24 overflow-auto rounded bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words">{p.content}</p>}
+            {blocked ? (
+              <p className="text-xs text-destructive">{approvalBlockMessages[p.block ?? "format"]}{!draft && p.editable && ` ${approvalEditHint}`}</p>
+            ) : (
+              <div className="grid gap-1">
+                <label htmlFor={`approval-role-${p.itemId}`} className="text-xs text-muted-foreground">공개 범위 (AI 제안: {label(roleLabels, p.suggestedRole)})</label>
+                <select
+                  id={`approval-role-${p.itemId}`}
+                  value={roles[p.itemId] ?? p.suggestedRole}
+                  disabled={locked}
+                  onChange={e => onRole(p.itemId, e.target.value as ApprovalRole)}
+                  className={`h-8 ${nativeField}`}
+                >
+                  {approvalRoles.map(r => <option key={r} value={r}>{label(roleLabels, r)}</option>)}
+                </select>
+                <span className="text-xs text-muted-foreground">{approvalRoleHelp[roles[p.itemId] ?? p.suggestedRole]}</span>
+              </div>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -158,9 +209,17 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
   // with the same requestId never carries different choices.
   const [roles, setRoles] = useState<Record<string, ApprovalRole>>({});
   const [locked, setLocked] = useState(false);
+  // STEP 06D-3: per-item approver edits; presence means the item is approved with the edited content.
+  const [edits, setEdits] = useState<Record<string, ApprovalEditDraft>>({});
   const actionLabel = kind === "proposal" ? "반려" : "처리 완료";
   const previews = useMemo(() => detail?.kind === "proposal" ? detail.items.map(approvalPreview) : [], [detail]);
-  const blocked = previews.length === 0 || previews.some(p => p.block !== null);
+  const entries = useMemo(() => previews.map(p => {
+    const draft = edits[p.itemId], minimumRole = roles[p.itemId] ?? p.suggestedRole;
+    if (!draft) return p.block === null ? { itemId: p.itemId, minimumRole } : null;
+    const checked = approvalEditRequest(p, draft);
+    return checked.ok ? { itemId: p.itemId, minimumRole, edit: checked.edit } : null;
+  }), [edits, previews, roles]);
+  const blocked = previews.length === 0 || entries.some(e => e === null);
 
   const approve = useCallback(async () => {
     if (!confirm || confirm.mode !== "approve" || submitting || blocked) return;
@@ -170,7 +229,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
       const response = await fetch("/api/admin/review-approval", {
         method: "POST", cache: "no-store", credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(approvalRequestBody(clientId, row, confirm.requestId, previews.map(p => ({ itemId: p.itemId, minimumRole: roles[p.itemId] ?? p.suggestedRole })))),
+        body: JSON.stringify(approvalRequestBody(clientId, row, confirm.requestId, entries.flatMap(e => e ? [e] : []))),
       });
       const result: unknown = await response.json().catch(() => null);
       if (!response.ok) {
@@ -189,7 +248,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
       if (uncertain) setLocked(true);
       setSubmitting(false);
     }
-  }, [blocked, clientId, confirm, onDecided, previews, roles, row, submitting]);
+  }, [blocked, clientId, confirm, entries, onDecided, previews, row, submitting]);
 
   const submit = useCallback(async () => {
     if (!confirm || confirm.mode !== "decide" || submitting) return;
@@ -258,7 +317,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
         <div className="grid min-h-0 flex-1 auto-rows-min gap-5 overflow-y-auto overscroll-contain px-4 pb-4">
           <Alert>
             <AlertDescription>
-              표시된 내용은 조회한 시점의 정보입니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다. 이 화면에서는 {kind === "proposal" ? "제안 전체를 승인하거나 반려할 수 있고, 승인 전 내용 수정은 아직 지원하지 않습니다" : "처리 완료 기록만 할 수 있습니다"}. 승인할 때 서버가 최신 지식과 다시 대조합니다.
+              표시된 내용은 조회한 시점의 정보입니다. 현재 공개 등급은 대상에 직접 지정된 값만 보여 주며 상위 카테고리 권한은 반영하지 않습니다. 이 화면에서는 {kind === "proposal" ? "제안 전체를 승인(항목별 내용 수정 포함)하거나 반려할 수 있습니다" : "처리 완료 기록만 할 수 있습니다"}. 승인할 때 서버가 최신 지식과 다시 대조합니다.
             </AlertDescription>
           </Alert>
           <span role="status" className="sr-only">{loading ? "검토 상세를 불러오는 중입니다." : ""}</span>
@@ -302,10 +361,11 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
         {confirm?.mode === "approve" && (
           <section className="grid shrink-0 gap-3 border-t bg-muted/30 px-4 py-3" aria-label="승인 확인">
             <p className="text-sm">
-              이 학습 제안 전체를 승인해 아래 내용을 승인 지식으로 등록합니다. 항목마다 공개 범위를 확인해 주세요. 승인자와 시각이 기록되며 되돌릴 수 없습니다.
+              이 학습 제안 전체를 승인해 아래 내용을 승인 지식으로 등록합니다. 항목마다 공개 범위를 확인하고, 필요하면 ‘내용 수정’으로 내용과 등록 방식을 고쳐 주세요. 원래 제안은 그대로 보존되며, 승인자와 시각이 기록되고 되돌릴 수 없습니다.
             </p>
-            <ApprovalPanel previews={previews} roles={roles} locked={locked || submitting} onRole={(itemId, role) => setRoles(r => ({ ...r, [itemId]: role }))} />
-            {blocked && <p className="text-xs text-muted-foreground">승인할 수 없는 항목이 있어 제안 전체를 승인할 수 없습니다. 반려해 주세요.</p>}
+            <ApprovalPanel previews={previews} roles={roles} edits={edits} locked={locked || submitting} onRole={(itemId, role) => setRoles(r => ({ ...r, [itemId]: role }))}
+              onEdit={(itemId, draft) => setEdits(e => { const next = { ...e }; if (draft) next[itemId] = draft; else delete next[itemId]; return next; })} />
+            {blocked && <p className="text-xs text-muted-foreground">승인할 수 없는 항목이 있습니다. 내용을 수정하거나 제안 전체를 반려해 주세요.</p>}
             {decisionError && (
               <Alert variant="destructive">
                 <AlertDescription>{decisionError}</AlertDescription>
@@ -351,7 +411,7 @@ export default function AdminReviewSheet({ clientId, clientName, kind, row, onCl
           {!confirm && (
             <div className="mr-auto flex gap-2">
               {kind === "proposal" && (
-                <Button size="sm" type="button" disabled={loading || !detail} onClick={() => { setConfirm({ mode: "approve", requestId: crypto.randomUUID() }); setRoles({}); setLocked(false); setDecisionError(""); }}>
+                <Button size="sm" type="button" disabled={loading || !detail} onClick={() => { setConfirm({ mode: "approve", requestId: crypto.randomUUID() }); setRoles({}); setEdits({}); setLocked(false); setDecisionError(""); }}>
                   승인
                 </Button>
               )}

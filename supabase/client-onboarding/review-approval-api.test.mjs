@@ -3,7 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
-// STEP 06D-2: mocked approval route/server path. The SQL function itself is verified by 24-review-approval.sql
+// STEP 06D-2/06D-3: mocked approval route/server path. The SQL functions themselves are verified by 24-review-approval.sql
+// and 25-review-approval-edit.sql
 // fixtures and a local PostgreSQL 16 run; this file covers authorization order, input and result handling.
 const nativeRequire=createRequire(import.meta.url), uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const actor=uuid(900), key=uuid(700);
@@ -21,8 +22,8 @@ function harness(options={}){
    if(q.startsWith('set local '))return [];
    if(q.includes('current_user=? and session_user=current_user'))return [{allowed:!options.writerAcl}];
    if(q.includes('conversation_writer_identity_v1() as client_id'))return [{client_id:options.foreignIdentity?'foreign':id}];
-   if(q.startsWith('select exists')&&q.includes('p.prosrc=?')){events.push('approval-acl');assert.ok(q.includes("approve_review_v1(text,uuid,bigint,uuid,uuid,jsonb)")&&q.includes('review_approval_once_idx')&&q.includes('learning_search_tokens_v1'));assert.ok(args.some(v=>typeof v==='string'&&v.includes(`p_client is distinct from '${id}'`)&&v.includes("'review.proposal.approve'")));const grants=args.find(v=>typeof v==='string'&&v.startsWith('["'));assert.ok(JSON.parse(grants).includes('knowledge_revisions.content.insert')&&!JSON.parse(grants).some(g=>/delete|conversation|^attribute|^knowledge_relations|^relation/.test(g)));return [{allowed:!options.approvalAcl}];}
-   if(q.includes('select ai_knowledge.approve_review_v1(')){events.push('approve');const v=options.input??input();assert.deepEqual(args,[id,v.reviewId,v.requestVersion,actor,v.requestId,JSON.stringify(v.items)]);if(options.approveError)throw Error('private db error');if(options.abort)options.controller.abort();return [{result:options.result??approved}];}
+   if(q.startsWith('select exists')&&q.includes('p.prosrc=?')){events.push('approval-acl');assert.ok(q.includes("approve_review_v2(text,uuid,bigint,uuid,uuid,jsonb)")&&q.includes('review_approval_once_idx')&&q.includes('learning_search_tokens_v1'));assert.ok(args.some(v=>typeof v==='string'&&v.includes(`p_client is distinct from '${id}'`)&&v.includes("'review.proposal.approve'")));const grants=args.find(v=>typeof v==='string'&&v.startsWith('["'));assert.ok(JSON.parse(grants).includes('knowledge_revisions.content.insert')&&!JSON.parse(grants).some(g=>/delete|conversation|^attribute|^knowledge_relations|^relation/.test(g)));return [{allowed:!options.approvalAcl}];}
+   if(q.includes('select ai_knowledge.approve_review_v2(')){events.push('approve');const v=options.input??input();assert.deepEqual(args,[id,v.reviewId,v.requestVersion,actor,v.requestId,JSON.stringify(v.items)]);if(options.approveError)throw Error('private db error');if(options.abort)options.controller.abort();return [{result:options.result??approved}];}
    throw Error('unexpected SQL');
   };sql.release=async()=>{};return {reserve:async()=>sql,end:async()=>{}};
  };
@@ -60,7 +61,7 @@ test('root required and revocation before the write denies without calling the R
 test('writer, approval boundary or identity failure never calls the RPC',async()=>{for(const options of [{writerAcl:true},{approvalAcl:true},{foreignIdentity:true}]){const h=harness(options);assert.equal((await h.run()).status,503);assert.ok(!h.events.includes('approve'));assert.ok(h.events.includes('rollback'));}});
 test('an abort after the RPC still commits and reports the outcome',async()=>{const h=harness({abort:true});const r=await h.run();assert.equal(r.status,200);assert.ok(h.events.includes('db-commit'));});
 test('database error rolls back and reports unavailable',async()=>{const h=harness({approveError:true});const r=await h.run();assert.equal(r.status,503);assert.deepEqual(r.body,{ok:false,code:'REVIEW_APPROVAL_UNAVAILABLE'});assert.ok(h.events.includes('rollback'));});
-test('origin, content type, size and JSON checked before any database work',async()=>{const h=harness();assert.equal((await h.run(input(),{origin:'https://foreign.test'})).status,403);assert.equal((await h.run(input(),{'content-type':'text/plain'})).status,415);assert.equal((await h.run(input(),{},' '.repeat(8193))).status,413);assert.equal((await h.run(input(),{},'{')).status,400);assert.deepEqual(h.events,[]);});
+test('origin, content type, size and JSON checked before any database work',async()=>{const h=harness();assert.equal((await h.run(input(),{origin:'https://foreign.test'})).status,403);assert.equal((await h.run(input(),{'content-type':'text/plain'})).status,415);assert.equal((await h.run(input(),{},' '.repeat(131073))).status,413);assert.equal((await h.run(input(),{},'{')).status,400);assert.deepEqual(h.events,[]);});
 test('body refuses actor, status, content, roles outside the four, duplicates and bad shapes',async()=>{const h=harness();
  const items=n=>Array.from({length:n},(_,i)=>({itemId:uuid(100+i),minimumRole:'owner'}));
  for(const v of [input({actor}),input({status:'approved'}),input({decision:'approve'}),input({kind:'proposal'}),input({reason:null}),input({requestId:'bad'}),input({reviewId:'bad'}),input({requestVersion:null}),input({requestVersion:'0'}),input({requestVersion:9}),input({items:[]}),input({items:items(51)}),input({items:[{itemId:uuid(11),minimumRole:'root'}]}),input({items:[{itemId:uuid(11),minimumRole:'platform_admin'}]}),input({items:[{itemId:uuid(11),minimumRole:'public',content:'x'}]}),input({items:[{itemId:uuid(11),minimumRole:'public'},{itemId:uuid(11),minimumRole:'owner'}]}),input({items:[{itemId:'ABCDEF00-0000-4000-8000-000000000011',minimumRole:'public'}]}),input({items:{}}),input({clientId:'Hollobiz'})]){const r=await h.run(v);assert.equal(r.status,400,JSON.stringify(v));}
@@ -69,9 +70,12 @@ test('body refuses actor, status, content, roles outside the four, duplicates an
 });
 test('server SQL body matches the committed migration exactly and grants list is closed',()=>{const src=fs.readFileSync(new URL('../../app/_lib/client-conversation-writer.ts',import.meta.url),'utf8'),sql=fs.readFileSync(new URL('./knowledge-v1/24-review-approval.sql',import.meta.url),'utf8');
  const constant=name=>JSON.parse(src.match(new RegExp(`const ${name} = ("(?:[^"\\\\]|\\\\.)*");`))[1]);
- const fn=sig=>{const s=sql.indexOf(`create function ai_knowledge.${sig}(`),b=sql.indexOf('as $$',s)+5;return sql.slice(b,sql.indexOf('$$;',b));};
- assert.equal(constant('REVIEW_APPROVAL_BODY'),fn('approve_review_v1'));
- const body=fn('approve_review_v1');
+ const sql25=fs.readFileSync(new URL('./knowledge-v1/25-review-approval-edit.sql',import.meta.url),'utf8');
+ const fn25=sig=>{const s=sql25.indexOf(`create function ai_knowledge.${sig}(`),b=sql25.indexOf('as $$',s)+5;return sql25.slice(b,sql25.indexOf('$$;',b));};
+ assert.equal(constant('REVIEW_APPROVAL_BODY'),fn25('approve_review_v2'));
+ // v2 is v1 plus the edit path: same lock, isolation, writes and audit action.
+ assert.ok(fn25('approve_review_v2').includes("'review.proposal.approve'")&&!/approve_review_v1/.test(src.replace(/\/\/.*$/gm,'')));
+ const body=fn25('approve_review_v2');
  assert.ok(!/delete from|truncate|knowledge_relations|attribute_definitions|attribute_revisions|ai_billing|conversation_messages/i.test(body));
  assert.match(body,/pg_advisory_xact_lock\(hashtextextended\('ai_knowledge:learning-mutation:v1:'\|\|p_client,0\)\)/);
  assert.match(body,/current_setting\('transaction_isolation'\)<>'read committed'/);
@@ -79,4 +83,24 @@ test('server SQL body matches the committed migration exactly and grants list is
  const listed=new Set();for(const m of src.matchAll(/(select|update|insert): \{([^}]+)\}/g))for(const t of m[2].matchAll(/(\w+):\[([^\]]+)\]/g))for(const c of t[2].matchAll(/"(\w+)"/g))listed.add(`${t[1]}.${c[1]}.${m[1]}`);
  const granted=new Set();for(const m of sql.matchAll(/^grant (select|update|insert)\(([^)]+)\) on ai_knowledge\.(\w+) to __CLIENT_ID___approve_exec;$/gm))for(const c of m[2].split(','))granted.add(`${m[3]}.${c}.${m[1]}`);
  assert.ok(granted.size>40);assert.deepEqual([...listed].sort(),[...granted].sort());
+});
+
+test('edits: exact shape, explicit action, code-point bounds; sent to the RPC unchanged',async()=>{
+ const edit=(o={})=>({content:'평일 오전 10시 진료',action:'update',target:{entryId:uuid(8),revisionNo:2},categoryName:null,...o});
+ const withEdit=e=>input({items:[{itemId:uuid(11),minimumRole:'public',edit:e},{itemId:uuid(12),minimumRole:'owner'}]});
+ const h=harness();
+ for(const e of [{...edit(),extra:1},{content:'x',action:'update',target:{entryId:uuid(8),revisionNo:2}},edit({content:''}),edit({content:'  \n'}),edit({content:'가'.repeat(501)}),edit({content:1}),edit({action:'archive'}),edit({target:null}),edit({target:{entryId:uuid(8)}}),edit({target:{entryId:uuid(8),revisionNo:0}}),edit({target:{entryId:uuid(8),revisionNo:1.5}}),edit({target:{entryId:'ABCDEF00-0000-4000-8000-000000000011',revisionNo:1}}),edit({categoryName:'이름'}),edit({action:'new'}),edit({action:'new',target:null,categoryName:' '}),edit({action:'new',target:null,categoryName:'가'.repeat(201)}),null,'edit'])
+  assert.equal((await h.run(withEdit(e))).status,400,JSON.stringify(e));
+ assert.deepEqual(h.events,[]);
+ for(const e of [edit(),edit({action:'new',target:null}),edit({action:'new',target:null,categoryName:'휴진 안내'}),edit({content:'😀'.repeat(500)})]){
+  const v=withEdit(e),r=await harness({input:v}).run(v);assert.equal(r.status,200,JSON.stringify(e));
+ }
+ // 50 items with 500-character edits stay within the route and RPC bounds.
+ const big=input({items:Array.from({length:50},(_,i)=>({itemId:uuid(100+i),minimumRole:'owner',edit:edit({content:'가'.repeat(500)})}))});
+ {const r=await harness({input:big,result:{...approved,created:0,updated:50,categoriesCreated:0}}).run(big);assert.equal(r.status,200,JSON.stringify(r.body));}
+ assert.ok(Buffer.byteLength(JSON.stringify(big.items))<98304);
+});
+test('edit-specific refusal maps to a fixed code with the item id',async()=>{
+ const r=await harness({result:{status:'not_approvable',reason:'edit',itemId:uuid(11)}}).run();
+ assert.equal(r.status,422);assert.deepEqual(r.body,{ok:false,code:'REVIEW_NOT_APPROVABLE',reason:'edit',itemId:uuid(11)});
 });

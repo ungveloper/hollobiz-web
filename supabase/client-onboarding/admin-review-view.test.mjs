@@ -104,7 +104,7 @@ test('display helpers: KST time, opaque JSON text and safe labels',()=>{
   assert.equal(v.shortId(uuid(1)),'00000000');
 });
 
-test('review screen: no HTML injection, logging or storage; approve/reject/handled only, never edit',()=>{
+test('review screen: no HTML injection, logging or storage; approve (with item edits)/reject/handled only, no separate edit endpoint',()=>{
   const files=['app/_components/admin-review-browser.tsx','app/_components/admin-review-sheet.tsx','app/_lib/admin-review-view.ts','app/(page)/admin/reviews/page.tsx'];
   for(const f of files){
     const s=read(f);
@@ -148,7 +148,7 @@ test('decision result must match the client, kind and row',()=>{
 const snap=(o={})=>({format:'learning_fact_v3',intent:'learning',category:{category_id:null,new_category_name:' 주차  안내 ',base_revision_no:null},fact:{evidence:'주차 2대 가능',suggested_minimum_role:'staff',uncertain:false},comparison:{kind:'new',targets:[],exactDuplicateIds:[],normalizedDuplicateIds:[],snapshotFingerprint:'a'.repeat(64)},attributes:[],...o});
 const approvalItem=(n,p=snap())=>({itemId:uuid(n),targetType:'entry',targetId:null,operation:'create',baseRevisionNo:null,beforeSnapshot:null,proposedSnapshot:p,proposedMinimumRole:'owner',requiredApprovalRole:'owner',status:'draft',referenceMode:'no_reference',targets:[]});
 test('approval preview: new fact in a new category keeps the AI role only as a default',()=>{
-  assert.deepEqual(v.approvalPreview(approvalItem(1)),{itemId:uuid(1),action:'create',content:'주차 2대 가능',category:{kind:'new',name:'주차 안내'},targetId:null,suggestedRole:'staff',block:null});
+  assert.deepEqual(v.approvalPreview(approvalItem(1)),{itemId:uuid(1),action:'create',content:'주차 2대 가능',category:{kind:'new',name:'주차 안내'},targetId:null,suggestedRole:'staff',block:null,targets:[],editable:true});
   const up=v.approvalPreview(approvalItem(2,snap({category:{category_id:uuid(9),new_category_name:null,base_revision_no:1},comparison:{kind:'update',targets:[{entryId:uuid(8),baseRevisionNo:3}]}})));
   assert.deepEqual([up.action,up.targetId,up.category,up.block],['update',uuid(8),{kind:'existing',id:uuid(9)},null]);
 });
@@ -177,4 +177,34 @@ test('approval result must match client and row; failures map to fixed text with
   assert.match(v.approvalFailureMessage({ok:false,code:'REVIEW_NOT_APPROVABLE',reason:'uncertain',itemId:uuid(1)},previews),/^항목 1: /);
   assert.equal(v.approvalFailureMessage({ok:false,code:'REVIEW_APPROVAL_STALE',reason:'<b>x</b>',itemId:uuid(1)},previews),null);
   assert.equal(v.reviewErrorMessage('REVIEW_APPROVAL_UNAVAILABLE').includes('중복 없이'),true);
+});
+
+// STEP 06D-3: approver edits sent with the approval.
+const editTarget=(id,rev,state='active',snap={categoryId:uuid(9),title:'진료 안내',content:'평일 오전 9시 진료',attributes:{}})=>({targetType:'entry',targetId:id,baseRevisionNo:1,currentRevisionNo:rev,localStatus:state,directMinimumRole:state==='active'?'public':null,comparisonStatus:'changed',lastApprovedSnapshot:state==='active'?snap:null});
+const comparedItem=(kind,targets,cat={category_id:uuid(9),new_category_name:null,base_revision_no:1},fact={evidence:'평일 오전 10시 진료',suggested_minimum_role:'public',uncertain:false})=>({...approvalItem(3,snap({category:cat,fact,comparison:{kind,targets:targets.map(t=>({entryId:t.targetId,baseRevisionNo:1})),exactDuplicateIds:[],normalizedDuplicateIds:[],snapshotFingerprint:'a'.repeat(64)}})),referenceMode:'learning_targets',targets});
+test('edit targets are the compared entries that are active now, with the revision shown to the approver',()=>{
+  const p=v.approvalPreview(comparedItem('duplicate',[editTarget(uuid(8),2),editTarget(uuid(7),null,'archived')]));
+  assert.equal(p.block,'kind');assert.equal(p.editable,true);
+  assert.deepEqual(p.targets,[{entryId:uuid(8),revisionNo:2,title:'진료 안내',content:'평일 오전 9시 진료'}]);
+  assert.deepEqual(v.approvalEditDraft(p),{content:'평일 오전 10시 진료',action:'new',targetId:uuid(8),categoryName:''});
+  const up=v.approvalPreview(comparedItem('update',[editTarget(uuid(8),2)]));
+  assert.equal(v.approvalEditDraft(up).action,'update');
+  assert.equal(v.approvalPreview(approvalItem(1,snap({format:'learning_fact_v2'}))).editable,false);
+});
+test('edit request: trimmed text, CAS on the shown revision, new category name only for new categories',()=>{
+  const p=v.approvalPreview(comparedItem('uncertain',[editTarget(uuid(8),4)]));
+  const d=v.approvalEditDraft(p);
+  assert.deepEqual(v.approvalEditRequest(p,{...d,content:'  토요일 휴진 '}),{ok:true,edit:{content:'토요일 휴진',action:'new',target:null,categoryName:null}});
+  assert.deepEqual(v.approvalEditRequest(p,{...d,action:'update'}),{ok:true,edit:{content:'평일 오전 10시 진료',action:'update',target:{entryId:uuid(8),revisionNo:4},categoryName:null}});
+  assert.equal(v.approvalEditRequest(p,{...d,action:'update',targetId:uuid(5)}).ok,false);
+  assert.equal(v.approvalEditRequest(p,{...d,content:'   '}).ok,false);
+  assert.equal(v.approvalEditRequest(p,{...d,content:'가'.repeat(501)}).ok,false);
+  assert.equal(v.approvalEditRequest(p,{...d,content:'😀'.repeat(500)}).ok,true);
+  const n=v.approvalPreview(comparedItem('new',[],{category_id:null,new_category_name:'진료 안내',base_revision_no:null}));
+  const nd=v.approvalEditDraft(n);
+  assert.deepEqual(v.approvalEditRequest(n,nd).edit,{content:'평일 오전 10시 진료',action:'new',target:null,categoryName:null});
+  assert.deepEqual(v.approvalEditRequest(n,{...nd,categoryName:' 휴진  안내 '}).edit.categoryName,'휴진 안내');
+  assert.equal(v.approvalEditRequest(n,{...nd,categoryName:'  '}).ok,false);
+  assert.deepEqual(v.approvalRequestBody('hollobiz',row(1),uuid(7),[{itemId:uuid(3),minimumRole:'staff',edit:{content:'x',action:'update',target:{entryId:uuid(8),revisionNo:4,extra:1},categoryName:null,extra:1}}]).items,[{itemId:uuid(3),minimumRole:'staff',edit:{content:'x',action:'update',target:{entryId:uuid(8),revisionNo:4},categoryName:null}}]);
+  assert.match(v.approvalFailureMessage({ok:false,code:'REVIEW_NOT_APPROVABLE',reason:'edit',itemId:uuid(3)},[p]),/^항목 1: 수정할 기존 지식은/);
 });
