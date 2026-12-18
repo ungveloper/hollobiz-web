@@ -40,3 +40,62 @@ export function parseReviewQueueRows(rows:unknown,request:ReviewQueueRequest) {
   // A full page permits another request, but does not prove that another row exists.
   return {items,nextCursor:items.length===request.limit&&last?{createdAt:last.createdAt,reviewId:last.reviewId}:null};
 }
+
+// STEP 06B-2B-1: stored proposal detail, never a current approval snapshot.
+export type ReviewDetailRequest={clientId:string;kind:ReviewKind;reviewId:string;requestVersion:string|null};
+export function parseReviewDetailRequest(v:unknown):ReviewDetailRequest|null {
+  if(!record(v)||!exact(v,['clientId','kind','reviewId','requestVersion'])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.reviewId))return null;
+  if(v.kind==='proposal'&&version(v.requestVersion))return {clientId:v.clientId,kind:v.kind,reviewId:v.reviewId,requestVersion:v.requestVersion};
+  if(v.kind==='overflow'&&v.requestVersion===null)return {clientId:v.clientId,kind:v.kind,reviewId:v.reviewId,requestVersion:null};
+  return null;
+}
+const detailFail=():never=>{throw Error('REVIEW_DETAIL_INVALID_RESULT');};
+const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v),'utf8');
+const validText=(v:unknown):v is string=>typeof v==='string'&&!v.includes('\0')&&![...v].some(ch=>ch.length===1&&ch.charCodeAt(0)>=0xd800&&ch.charCodeAt(0)<=0xdfff);
+const oneOf=(v:unknown,a:readonly string[])=>typeof v==='string'&&a.includes(v);
+const openStates=['draft','pending','conflict'];
+const roles=['owner','admin','staff','public'];
+const nullableId=(v:unknown)=>v===null||validKnowledgeCursor(v);
+const revision=(v:unknown)=>typeof v==='number'&&Number.isInteger(v)&&v>0&&v<=2147483647;
+// Snapshots are opaque, untrusted JSON display data. Reject unsafe numeric integers,
+// excessive depth and non-JSON values rather than silently changing their meaning.
+function validSnapshot(v:unknown):v is Record<string,unknown> {
+  if(!record(v))return false;
+  let nodes=0;
+  function visit(x:unknown,depth:number):boolean {
+    if(++nodes>50000||depth>32)return false;
+    if(x===null||typeof x==='boolean')return true;
+    if(typeof x==='string')return validText(x);
+    if(typeof x==='number')return Number.isFinite(x)&&(!Number.isInteger(x)||Number.isSafeInteger(x));
+    if(Array.isArray(x))return x.every(y=>visit(y,depth+1));
+    return record(x)&&Object.entries(x).every(([k,y])=>validText(k)&&visit(y,depth+1));
+  }
+  return visit(v,0);
+}
+export function parseReviewDetailResult(v:unknown,request:ReviewDetailRequest) {
+  if(!record(v))return detailFail();
+  if(v.status!=='ok'){
+    if(!exact(v,['status']))return detailFail();
+    switch(v.status){case 'not_found':case 'stale':case 'too_large':case 'invalid':return {status:v.status} as const;default:return detailFail();}
+  }
+  if(!exact(v,['status','detail'])||!record(v.detail))return detailFail();
+  const d=v.detail;
+  if(!exact(d,['kind','reviewId','conversationId','reviewStatus','requestVersion','createdAt','source','items'])||d.kind!==request.kind||d.reviewId!==request.reviewId||d.requestVersion!==request.requestVersion||!nullableId(d.conversationId)||!validReviewTime(d.createdAt)||!Array.isArray(d.items)||d.items.length>50)return detailFail();
+  if(d.source!==null){
+    if(!record(d.source)||!exact(d.source,['messageId','intent','content'])||!validKnowledgeCursor(d.source.messageId)||!validKnowledgeCursor(d.conversationId)||!validText(d.source.content)||Buffer.byteLength(d.source.content)>65536)return detailFail();
+    if(request.kind==='overflow'){
+      if(d.source.messageId!==request.reviewId||d.source.intent!=='review_overflow')return detailFail();
+    }else if(!oneOf(d.source.intent,['general','question','learning','mixed','uncertain','unclassified']))return detailFail();
+  }
+  if(request.kind==='overflow'){
+    if(d.reviewStatus!=='review_overflow'||d.source===null||d.items.length!==0)return detailFail();
+  }else if(!oneOf(d.reviewStatus,openStates)||d.items.length===0)return detailFail();
+  let previous='',snapshotBytes=0;
+  for(const i of d.items){
+    if(!record(i)||!exact(i,['itemId','targetType','targetId','operation','baseRevisionNo','beforeSnapshot','proposedSnapshot','proposedMinimumRole','requiredApprovalRole','status'])||!validKnowledgeCursor(i.itemId)||i.itemId<=previous||!oneOf(i.targetType,['category','attribute','entry','relation'])||!nullableId(i.targetId)||!oneOf(i.operation,['create','update','archive','restore'])||!(i.baseRevisionNo===null||revision(i.baseRevisionNo))||(i.operation!=='create'&&(i.targetId===null||i.baseRevisionNo===null))||!oneOf(i.proposedMinimumRole,roles)||!oneOf(i.requiredApprovalRole,['owner','admin'])||!oneOf(i.status,[...openStates,'approved','rejected','cancelled'])||!(i.beforeSnapshot===null||validSnapshot(i.beforeSnapshot))||!validSnapshot(i.proposedSnapshot))return detailFail();
+    previous=i.itemId;snapshotBytes+=(i.beforeSnapshot===null?0:bytes(i.beforeSnapshot))+bytes(i.proposedSnapshot);
+    if(snapshotBytes>196608)return detailFail();
+  }
+  if(bytes(v)>262144)return detailFail();
+  return {status:'ok' as const,detail:d};
+}
