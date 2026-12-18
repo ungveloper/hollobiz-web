@@ -107,7 +107,9 @@ const errorMessages: Record<string, string> = {
   REVIEW_DECISION_UNAVAILABLE: "처리 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
   REVIEW_APPROVAL_UNAVAILABLE: "승인 결과를 확인하지 못했습니다. 같은 버튼으로 다시 시도하면 중복 없이 처리됩니다.",
   REVIEW_APPROVAL_STALE: "제안 이후 승인 지식이 바뀌어 이 제안을 그대로 승인할 수 없습니다. 반려 후 다시 학습시켜 주세요.",
-  REVIEW_NOT_APPROVABLE: "이 제안에는 그대로 승인할 수 없는 항목이 있습니다. 반려하거나 수정 기능(다음 단계) 이후 처리해 주세요.",
+  REVIEW_NOT_APPROVABLE: "이 제안에는 그대로 승인할 수 없는 항목이 있습니다. ‘내용 수정’으로 고쳐 승인하거나 반려해 주세요.",
+  REVIEW_HISTORY_UNAVAILABLE: "처리 이력을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  REVIEW_HISTORY_NOT_FOUND: "처리 기록을 찾을 수 없습니다. 목록을 새로고침해 주세요.",
 };
 export function reviewErrorMessage(code: unknown, fallback = "요청을 처리하지 못했습니다. 다시 시도해 주세요.") {
   return typeof code === "string" && Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
@@ -362,4 +364,119 @@ export function approvalDoneMessage(o: ReviewApprovalOutcome) {
   if (o.result === "already_done") return "이미 같은 요청으로 승인된 제안입니다.";
   const parts = [o.created ? `신규 지식 ${o.created}건` : "", o.updated ? `수정 ${o.updated}건` : "", o.categoriesCreated ? `새 카테고리 ${o.categoriesCreated}개` : ""].filter(Boolean);
   return `학습 제안을 승인했습니다. ${parts.join(", ")}이 승인 지식에 반영되었습니다.`;
+}
+
+// STEP 06E-1: history of decided reviews. Read only; the screen never sends a decision from here.
+export type ReviewViewMode = "queue" | "history";
+export type ReviewHistoryCursor = { decidedAt: string; eventId: string };
+export type ReviewHistoryResult = "approved" | "rejected" | "resolved";
+export type ReviewHistoryRow = ReviewHistoryCursor & { reviewId: string; conversationId: string; result: ReviewHistoryResult; actorUserId: string; itemCount: number | null };
+export type ReviewHistoryPage = { items: ReviewHistoryRow[]; nextCursor: ReviewHistoryCursor | null };
+export type ReviewHistoryRevision = { revisionNo: number; title: string; content: string; minimumRole: string };
+export type ReviewHistoryOutcome =
+  | (ReviewHistoryRevision & { state: "resolved"; entryId: string; approvedAt: string; before: ReviewHistoryRevision | null; currentRevisionNo: number | null; entryStatus: string })
+  | { state: "missing" | "ambiguous"; revisionNo: number };
+export type ReviewHistoryItem = { itemId: string; targetType: string; operation: string; proposedSnapshot: unknown; proposedMinimumRole: string; status: string; decidedAt: string; result: ReviewHistoryOutcome | null };
+export type ReviewHistoryDetail = {
+  kind: ReviewViewKind;
+  reviewId: string;
+  result: ReviewHistoryResult;
+  requestVersion: string | null;
+  createdAt: string;
+  decidedAt: string;
+  actorUserId: string;
+  source: { messageId: string; intent: string; content: string } | null;
+  reason: string | null;
+  summary: { edited: number | null; selfApproval: boolean | null; categoriesCreated: number | null } | null;
+  items: ReviewHistoryItem[];
+};
+export const reviewModeLabels: Record<ReviewViewMode, string> = { queue: "처리 대기", history: "처리 이력" };
+export const historyResultLabels: Record<ReviewHistoryResult, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+  approved: { label: "승인됨", variant: "default" },
+  rejected: { label: "반려됨", variant: "destructive" },
+  resolved: { label: "처리 완료", variant: "secondary" },
+};
+export function historyRequestBody(clientId: string, kind: ReviewViewKind, cursor: ReviewHistoryCursor | null) {
+  return { clientId, kind, limit: REVIEW_PAGE_SIZE, cursor: cursor && { decidedAt: cursor.decidedAt, eventId: cursor.eventId } };
+}
+export function historyDetailRequestBody(clientId: string, kind: ReviewViewKind, row: ReviewHistoryRow) {
+  return { clientId, kind, reviewId: row.reviewId };
+}
+const historyResults = ["approved", "rejected", "resolved"];
+const positiveInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+// The server validated the page strictly; this only refuses shapes the screen cannot render and keeps the cursor as is.
+export function parseHistoryPage(v: unknown, clientId: string, kind: ReviewViewKind): ReviewHistoryPage | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || v.kind !== kind || !Array.isArray(v.items) || v.items.length > REVIEW_PAGE_SIZE) return null;
+  const items: ReviewHistoryRow[] = [];
+  for (const r of v.items) {
+    if (!record(r) || !text(r.eventId) || !text(r.reviewId) || !text(r.conversationId) || !text(r.actorUserId) || !text(r.decidedAt) || !text(r.result) || !historyResults.includes(r.result) || !(r.itemCount === null || positiveInt(r.itemCount))) return null;
+    if (kind === "proposal" ? r.result === "resolved" || r.itemCount === null : r.result !== "resolved" || r.itemCount !== null) return null;
+    items.push({ eventId: r.eventId, reviewId: r.reviewId, conversationId: r.conversationId, actorUserId: r.actorUserId, decidedAt: r.decidedAt, result: r.result as ReviewHistoryResult, itemCount: r.itemCount });
+  }
+  let nextCursor: ReviewHistoryCursor | null = null;
+  if (v.nextCursor !== null) {
+    if (!record(v.nextCursor) || !text(v.nextCursor.decidedAt) || !text(v.nextCursor.eventId)) return null;
+    nextCursor = { decidedAt: v.nextCursor.decidedAt, eventId: v.nextCursor.eventId };
+  }
+  return { items, nextCursor };
+}
+export function appendHistoryPage(current: ReviewHistoryRow[], next: ReviewHistoryRow[]) {
+  const seen = new Set(current.map(r => r.eventId));
+  return [...current, ...next.filter(r => !seen.has(r.eventId))];
+}
+function parseRevision(v: unknown): ReviewHistoryRevision | null {
+  return record(v) && positiveInt(v.revisionNo) && text(v.title) && text(v.content) && text(v.minimumRole) ? { revisionNo: v.revisionNo, title: v.title, content: v.content, minimumRole: v.minimumRole } : null;
+}
+function parseOutcome(v: unknown): ReviewHistoryOutcome | null | undefined {
+  if (v === null) return null;
+  if (!record(v) || !positiveInt(v.revisionNo)) return undefined;
+  if (v.state === "missing" || v.state === "ambiguous") return { state: v.state, revisionNo: v.revisionNo };
+  const revision = parseRevision(v);
+  if (v.state !== "resolved" || !revision || !text(v.entryId) || !text(v.approvedAt) || !text(v.entryStatus) || !(v.currentRevisionNo === null || positiveInt(v.currentRevisionNo))) return undefined;
+  const before = v.before === null ? null : parseRevision(v.before);
+  if (v.before !== null && !before) return undefined;
+  return { ...revision, state: "resolved", entryId: v.entryId, approvedAt: v.approvedAt, before, currentRevisionNo: v.currentRevisionNo, entryStatus: v.entryStatus };
+}
+const nullableCount = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v) && v >= 0);
+export function parseHistoryDetail(v: unknown, clientId: string, kind: ReviewViewKind, row: ReviewHistoryRow): ReviewHistoryDetail | null {
+  if (!record(v) || v.ok !== true || v.clientId !== clientId || !record(v.history)) return null;
+  const h = v.history;
+  if (h.kind !== kind || h.reviewId !== row.reviewId || h.result !== row.result || !text(h.createdAt) || !text(h.decidedAt) || !text(h.actorUserId) || !nullableText(h.requestVersion) || !nullableText(h.reason) || !Array.isArray(h.items)) return null;
+  let source: ReviewHistoryDetail["source"] = null;
+  if (h.source !== null) {
+    if (!record(h.source) || !text(h.source.messageId) || !text(h.source.intent) || !text(h.source.content)) return null;
+    source = { messageId: h.source.messageId, intent: h.source.intent, content: h.source.content };
+  }
+  let summary: ReviewHistoryDetail["summary"] = null;
+  if (h.summary !== null) {
+    const s = h.summary;
+    if (!record(s) || !nullableCount(s.edited) || !nullableCount(s.categoriesCreated) || !(s.selfApproval === null || typeof s.selfApproval === "boolean")) return null;
+    summary = { edited: s.edited, selfApproval: s.selfApproval, categoriesCreated: s.categoriesCreated };
+  }
+  const items: ReviewHistoryItem[] = [];
+  for (const i of h.items) {
+    if (!record(i) || !text(i.itemId) || !text(i.targetType) || !text(i.operation) || !text(i.proposedMinimumRole) || !text(i.status) || !text(i.decidedAt)) return null;
+    const result = parseOutcome(i.result);
+    if (result === undefined || (h.result === "approved") !== (result !== null)) return null;
+    items.push({ itemId: i.itemId, targetType: i.targetType, operation: i.operation, proposedSnapshot: i.proposedSnapshot ?? null, proposedMinimumRole: i.proposedMinimumRole, status: i.status, decidedAt: i.decidedAt, result });
+  }
+  if (kind === "overflow" ? items.length !== 0 || !source : items.length === 0) return null;
+  return { kind, reviewId: row.reviewId, result: row.result, requestVersion: h.requestVersion, createdAt: h.createdAt, decidedAt: h.decidedAt, actorUserId: h.actorUserId, source, reason: h.reason, summary, items };
+}
+// Who decided: the signed-in root is shown as "나"; anyone else by a short ID only (no directory lookup here).
+export function actorLabel(actorUserId: string, me: string | null) {
+  return me !== null && actorUserId === me ? "나" : `다른 관리자 (${shortId(actorUserId)})`;
+}
+// The proposed fact as the AI stored it (learning_fact_v3), for a readable before/after; anything else shows as raw JSON.
+export function proposedFact(snapshot: unknown): { content: string; category: string | null; uncertain: boolean } | null {
+  if (!record(snapshot) || snapshot.format !== "learning_fact_v3" || !record(snapshot.fact) || !text(snapshot.fact.evidence)) return null;
+  const cat = record(snapshot.category) ? snapshot.category : {};
+  return { content: snapshot.fact.evidence, category: text(cat.new_category_name) ? cat.new_category_name : null, uncertain: snapshot.fact.uncertain !== false };
+}
+// Point-in-time pointer of the entry the approval wrote to. Not a permission or freshness guarantee.
+export function historyCurrentLabel(o: Extract<ReviewHistoryOutcome, { state: "resolved" }>): { label: string; variant: "default" | "secondary" | "outline" | "destructive" } {
+  if (o.entryStatus === "archived") return { label: "보관됨", variant: "outline" };
+  if (o.entryStatus !== "active" || o.currentRevisionNo === null) return { label: "비활성", variant: "outline" };
+  if (o.currentRevisionNo === o.revisionNo) return { label: "현재 적용 중", variant: "secondary" };
+  return { label: `이후 변경됨 (현재 ${o.currentRevisionNo}번째 버전)`, variant: "destructive" };
 }

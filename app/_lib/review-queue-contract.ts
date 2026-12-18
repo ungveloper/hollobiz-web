@@ -239,3 +239,79 @@ export function parseReviewApprovalResult(v:unknown,request:ReviewApprovalReques
   if(v.status==='not_approvable'&&exact(v,['status','reason','itemId'])&&oneOf(v.reason,approvalBlockReasons)&&typeof v.itemId==='string'&&ids.has(v.itemId))return {status:'not_approvable',reason:v.reason as typeof approvalBlockReasons[number],itemId:v.itemId};
   return fail();
 }
+
+// STEP 06E-1: history of decided reviews (approved/rejected proposals, handled overflow markers). Read only.
+// The keyset is the decision record (time, record ID), not the review itself.
+export type ReviewHistoryCursor={decidedAt:string;eventId:string};
+export type ReviewHistoryRequest={clientId:string;kind:ReviewKind;limit:number;cursor:ReviewHistoryCursor|null};
+export type ReviewHistoryResult="approved"|"rejected"|"resolved";
+export type ReviewHistoryRow=ReviewHistoryCursor&{reviewId:string;conversationId:string;result:ReviewHistoryResult;actorUserId:string;itemCount:number|null};
+export function parseReviewHistoryRequest(v:unknown):ReviewHistoryRequest|null {
+  if(!record(v)||!exact(v,["clientId","kind","limit","cursor"])||!validKnowledgeClientId(v.clientId)||!(v.kind==="proposal"||v.kind==="overflow")||typeof v.limit!=="number"||!Number.isInteger(v.limit)||v.limit<1||v.limit>50)return null;
+  let cursor:ReviewHistoryCursor|null=null;
+  if(v.cursor!==null){
+    if(!record(v.cursor)||!exact(v.cursor,["decidedAt","eventId"])||!validReviewTime(v.cursor.decidedAt)||!validKnowledgeCursor(v.cursor.eventId))return null;
+    cursor={decidedAt:v.cursor.decidedAt,eventId:v.cursor.eventId};
+  }
+  return {clientId:v.clientId,kind:v.kind,limit:v.limit,cursor};
+}
+const historyEarlier=(a:ReviewHistoryCursor,b:ReviewHistoryCursor)=>a.decidedAt<b.decidedAt||(a.decidedAt===b.decidedAt&&a.eventId<b.eventId);
+export function parseReviewHistoryRows(rows:unknown,request:ReviewHistoryRequest) {
+  const fail=():never=>{throw Error("REVIEW_HISTORY_INVALID_RESULT");};
+  if(!Array.isArray(rows)||rows.length>request.limit)return fail();
+  const items:ReviewHistoryRow[]=[],events=new Set<string>(),reviews=new Set<string>();let prev=request.cursor;
+  for(const row of rows){
+    if(!record(row)||!exact(row,["event_id","review_id","conversation_id","review_result","review_status","actor_user_id","decided_at","item_count"])||!validKnowledgeCursor(row.event_id)||!validKnowledgeCursor(row.review_id)||!validKnowledgeCursor(row.conversation_id)||!validKnowledgeCursor(row.actor_user_id)||!validReviewTime(row.decided_at)||events.has(row.event_id)||reviews.has(row.review_id))return fail();
+    if(request.kind==="proposal"){
+      if(!(row.review_result==="approved"||row.review_result==="rejected")||row.review_status!==row.review_result||typeof row.item_count!=="number"||!Number.isInteger(row.item_count)||row.item_count<1||row.item_count>50)return fail();
+    }else if(row.review_result!=="resolved"||row.review_status!=="review_overflow"||row.item_count!==null)return fail();
+    const item:ReviewHistoryRow={eventId:row.event_id,reviewId:row.review_id,conversationId:row.conversation_id,result:row.review_result as ReviewHistoryResult,actorUserId:row.actor_user_id,decidedAt:row.decided_at,itemCount:row.item_count as number|null};
+    if(prev&&!historyEarlier(item,prev))return fail();
+    events.add(item.eventId);reviews.add(item.reviewId);items.push(item);prev=item;
+  }
+  const last=items.at(-1);
+  return {items,nextCursor:items.length===request.limit&&last?{decidedAt:last.decidedAt,eventId:last.eventId}:null};
+}
+export type ReviewHistoryDetailRequest={clientId:string;kind:ReviewKind;reviewId:string};
+export function parseReviewHistoryDetailRequest(v:unknown):ReviewHistoryDetailRequest|null {
+  if(!record(v)||!exact(v,["clientId","kind","reviewId"])||!validKnowledgeClientId(v.clientId)||!(v.kind==="proposal"||v.kind==="overflow")||!validKnowledgeCursor(v.reviewId))return null;
+  return {clientId:v.clientId,kind:v.kind,reviewId:v.reviewId};
+}
+const entryStates=["active","archived","draft"];
+function validHistoryOutcome(o:unknown,result:string):boolean {
+  if(result==="rejected")return o===null;
+  if(!record(o)||!revision(o.revisionNo))return false;
+  if(o.state==="missing"||o.state==="ambiguous")return exact(o,["state","revisionNo"]);
+  if(o.state!=="resolved"||!exact(o,["state","entryId","revisionNo","title","content","minimumRole","approvedAt","before","currentRevisionNo","entryStatus"])||!validKnowledgeCursor(o.entryId)||!validText(o.title)||!validText(o.content)||!oneOf(o.minimumRole,roles)||!validReviewTime(o.approvedAt)||!(o.currentRevisionNo===null||revision(o.currentRevisionNo))||!oneOf(o.entryStatus,entryStates))return false;
+  if(o.before===null)return true;
+  const b=o.before;
+  return (o.revisionNo as number)>1&&record(b)&&exact(b,["revisionNo","title","content","minimumRole"])&&b.revisionNo===(o.revisionNo as number)-1&&validText(b.title)&&validText(b.content)&&oneOf(b.minimumRole,roles);
+}
+const smallCount=(v:unknown)=>v===null||(typeof v==="number"&&Number.isInteger(v)&&v>=0&&v<=50);
+export function parseReviewHistoryDetailResult(v:unknown,request:ReviewHistoryDetailRequest) {
+  const fail=():never=>{throw Error("REVIEW_HISTORY_INVALID_RESULT");};
+  if(!record(v))return fail();
+  if(v.status!=="ok"){
+    if(!exact(v,["status"]))return fail();
+    switch(v.status){case "not_found":case "too_large":case "invalid":return {status:v.status} as const;default:return fail();}
+  }
+  if(!exact(v,["status","history"])||!record(v.history))return fail();
+  const h=v.history;
+  if(!exact(h,["kind","reviewId","conversationId","result","requestVersion","createdAt","decidedAt","actorUserId","source","reason","summary","items"])||h.kind!==request.kind||h.reviewId!==request.reviewId||!validKnowledgeCursor(h.conversationId)||!validReviewTime(h.createdAt)||!validReviewTime(h.decidedAt)||!validKnowledgeCursor(h.actorUserId)||!Array.isArray(h.items))return fail();
+  if(h.source!==null&&(!record(h.source)||!exact(h.source,["messageId","intent","content"])||!validKnowledgeCursor(h.source.messageId)||!validText(h.source.content)||Buffer.byteLength(h.source.content)>65536))return fail();
+  const source=h.source as Record<string,unknown>|null;
+  if(request.kind==="overflow"){
+    if(h.result!=="resolved"||h.requestVersion!==null||!source||source.messageId!==request.reviewId||source.intent!=="review_overflow"||h.reason!==null||h.summary!==null||h.items.length!==0)return fail();
+  }else{
+    if(!(h.result==="approved"||h.result==="rejected")||!version(h.requestVersion)||(source&&!oneOf(source.intent,["general","question","learning","mixed","uncertain","unclassified"]))||h.items.length<1||h.items.length>50)return fail();
+    if(h.result==="rejected"?!(h.reason===null||validReviewReason(h.reason))||h.summary!==null:h.reason!==null||!record(h.summary)||!exact(h.summary,["edited","selfApproval","categoriesCreated"])||!smallCount(h.summary.edited)||!smallCount(h.summary.categoriesCreated)||!(h.summary.selfApproval===null||typeof h.summary.selfApproval==="boolean"))return fail();
+    let previous="",snapshotBytes=0;
+    for(const i of h.items){
+      if(!record(i)||!exact(i,["itemId","targetType","operation","proposedSnapshot","proposedMinimumRole","status","decidedAt","result"])||!validKnowledgeCursor(i.itemId)||i.itemId<=previous||!oneOf(i.targetType,["category","attribute","entry","relation"])||!oneOf(i.operation,["create","update","archive","restore"])||!validSnapshot(i.proposedSnapshot)||!oneOf(i.proposedMinimumRole,roles)||i.status!==h.result||!validReviewTime(i.decidedAt)||!validHistoryOutcome(i.result,h.result))return fail();
+      previous=i.itemId;snapshotBytes+=bytes(i.proposedSnapshot);
+      if(snapshotBytes>196608)return fail();
+    }
+  }
+  if(bytes(v)>262144)return fail();
+  return {status:"ok" as const,history:h};
+}

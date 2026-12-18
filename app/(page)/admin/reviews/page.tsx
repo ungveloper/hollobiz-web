@@ -7,11 +7,13 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 
 export const metadata: Metadata = { title: "학습 검토 | 홀로기업", robots: { index: false, follow: false } };
-// STEP 06C: root-only read view. The review APIs recheck the root session on every request.
+// STEP 06C: root-only view. The review APIs recheck the root session on every request.
+// The user ID is passed only to label the signed-in root's own decisions in the history ("나").
 async function ReviewContent() {
   await connection();
-  if (!(await getAdminSession())) redirect("/admin");
-  return <AdminReviewBrowser />;
+  const session = await getAdminSession();
+  if (!session) redirect("/admin");
+  return <AdminReviewBrowser me={session.user.id} />;
 }
 export default function AdminReviewsPage() {
   return <Suspense fallback={<AdminAuthLoading />}><ReviewContent /></Suspense>;
