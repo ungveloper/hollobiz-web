@@ -2,7 +2,7 @@ import "server-only";
 import { createAdminSupabaseClient, getAdminSession } from "@/app/_lib/admin-supabase-auth";
 import { getSupabaseAuthConfig } from "@/app/_lib/supabase-auth-config";
 
-// Shared same-origin JSON POST handling for root review routes (06D-1 decision, 06D-2 approval, 06E-1 history reads).
+// Shared same-origin JSON POST handling for root review routes (06D-1 decision, 06D-2 approval, 06E-1 history reads, 06E-2 knowledge versions and restore).
 // Actor comes from the session only, never from the body.
 export const reviewWriteHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
 export const reviewWriteFail=(status:number,code:string)=>Response.json({ok:false,code},{status,headers:reviewWriteHeaders});

@@ -315,3 +315,62 @@ export function parseReviewHistoryDetailResult(v:unknown,request:ReviewHistoryDe
   if(bytes(v)>262144)return fail();
   return {status:"ok" as const,history:h};
 }
+
+// STEP 06E-2: version list of one approved knowledge entry and restore of an earlier revision.
+// A restore appends a copy of the chosen revision as the newest one; the browser sends the revision it saw (CAS).
+export type KnowledgeRevisionsRequest={clientId:string;entryId:string};
+export function parseKnowledgeRevisionsRequest(v:unknown):KnowledgeRevisionsRequest|null {
+  if(!record(v)||!exact(v,["clientId","entryId"])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.entryId))return null;
+  return {clientId:v.clientId,entryId:v.entryId};
+}
+export type KnowledgeRevision={revisionNo:number;title:string;content:string;minimumRole:ReviewApprovalRole;approvedBy:string;approvedAt:string;restoredFrom:{revisionNo:number;fromRevisionNo:number}|null};
+export type KnowledgeRevisionsEntry={entryId:string;status:"active"|"archived";currentRevisionNo:number;categoryName:string|null;revisions:KnowledgeRevision[]};
+export const KNOWLEDGE_REVISIONS_MAX=100;
+export function parseKnowledgeRevisionsResult(v:unknown,request:KnowledgeRevisionsRequest) {
+  const fail=():never=>{throw Error("KNOWLEDGE_REVISIONS_INVALID_RESULT");};
+  if(!record(v))return fail();
+  if(v.status!=="ok"){
+    if(!exact(v,["status"]))return fail();
+    switch(v.status){case "not_found":case "too_large":case "invalid":return {status:v.status} as const;default:return fail();}
+  }
+  if(!exact(v,["status","entry"])||!record(v.entry))return fail();
+  const e=v.entry;
+  if(!exact(e,["entryId","status","currentRevisionNo","categoryName","revisions"])||e.entryId!==request.entryId||!oneOf(e.status,["active","archived"])||!revision(e.currentRevisionNo)||!(e.categoryName===null||validText(e.categoryName))||!Array.isArray(e.revisions)||e.revisions.length<1||e.revisions.length>KNOWLEDGE_REVISIONS_MAX)return fail();
+  const revisions:KnowledgeRevision[]=[];let previous=Infinity,current=false;
+  for(const r of e.revisions){
+    if(!record(r)||!exact(r,["revisionNo","title","content","minimumRole","approvedBy","approvedAt","restoredFrom"])||!revision(r.revisionNo)||(r.revisionNo as number)>=previous||!validText(r.title)||!validText(r.content)||!oneOf(r.minimumRole,roles)||!validKnowledgeCursor(r.approvedBy)||!validReviewTime(r.approvedAt))return fail();
+    let restoredFrom:KnowledgeRevision["restoredFrom"]=null;
+    if(r.restoredFrom!==null){
+      const f=r.restoredFrom;
+      if(!record(f)||!exact(f,["revisionNo","fromRevisionNo"])||!revision(f.revisionNo)||!revision(f.fromRevisionNo)||(f.revisionNo as number)>=(r.revisionNo as number)||f.fromRevisionNo!==(r.revisionNo as number)-1)return fail();
+      restoredFrom={revisionNo:f.revisionNo as number,fromRevisionNo:f.fromRevisionNo as number};
+    }
+    if(r.revisionNo===e.currentRevisionNo)current=true;
+    previous=r.revisionNo as number;
+    revisions.push({revisionNo:r.revisionNo as number,title:r.title as string,content:r.content as string,minimumRole:r.minimumRole as ReviewApprovalRole,approvedBy:r.approvedBy as string,approvedAt:r.approvedAt as string,restoredFrom});
+  }
+  if(!current||bytes(v)>262144)return fail();
+  return {status:"ok" as const,entry:{entryId:e.entryId as string,status:e.status as "active"|"archived",currentRevisionNo:e.currentRevisionNo as number,categoryName:e.categoryName as string|null,revisions} satisfies KnowledgeRevisionsEntry};
+}
+export type KnowledgeRestoreRequest={clientId:string;entryId:string;expectedRevisionNo:number;restoreRevisionNo:number;requestId:string};
+export function parseKnowledgeRestoreRequest(v:unknown):KnowledgeRestoreRequest|null {
+  if(!record(v)||!exact(v,["clientId","entryId","expectedRevisionNo","restoreRevisionNo","requestId"])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.entryId)||!validKnowledgeCursor(v.requestId)||!revision(v.expectedRevisionNo)||!revision(v.restoreRevisionNo)||(v.restoreRevisionNo as number)>=(v.expectedRevisionNo as number))return null;
+  return {clientId:v.clientId,entryId:v.entryId,expectedRevisionNo:v.expectedRevisionNo as number,restoreRevisionNo:v.restoreRevisionNo as number,requestId:v.requestId};
+}
+export const restoreStaleReasons=["revision","status","category","duplicate"] as const;
+export const restoreBlockReasons=["revision","same"] as const;
+export type KnowledgeRestoreResult=
+  {status:"ok";result:"restored"|"already_done";revisionNo:number}
+  |{status:"invalid"|"not_found"}
+  |{status:"stale";reason:typeof restoreStaleReasons[number];currentRevisionNo:number|null}
+  |{status:"not_restorable";reason:typeof restoreBlockReasons[number]};
+export function parseKnowledgeRestoreResult(v:unknown,request:KnowledgeRestoreRequest):KnowledgeRestoreResult {
+  const fail=():never=>{throw Error("KNOWLEDGE_RESTORE_INVALID_RESULT");};
+  if(!record(v))return fail();
+  if(v.status==="ok"&&exact(v,["status","result","revisionNo"])&&(v.result==="restored"||v.result==="already_done")&&v.revisionNo===request.expectedRevisionNo+1)return {status:"ok",result:v.result,revisionNo:v.revisionNo};
+  if(exact(v,["status"])&&(v.status==="invalid"||v.status==="not_found"))return {status:v.status};
+  if(v.status==="stale"&&v.reason==="revision"&&exact(v,["status","reason","currentRevisionNo"])&&revision(v.currentRevisionNo)&&v.currentRevisionNo!==request.expectedRevisionNo)return {status:"stale",reason:"revision",currentRevisionNo:v.currentRevisionNo as number};
+  if(v.status==="stale"&&exact(v,["status","reason"])&&oneOf(v.reason,restoreStaleReasons)&&v.reason!=="revision")return {status:"stale",reason:v.reason as typeof restoreStaleReasons[number],currentRevisionNo:null};
+  if(v.status==="not_restorable"&&exact(v,["status","reason"])&&oneOf(v.reason,restoreBlockReasons))return {status:"not_restorable",reason:v.reason as typeof restoreBlockReasons[number]};
+  return fail();
+}
