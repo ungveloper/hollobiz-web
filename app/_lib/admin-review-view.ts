@@ -250,7 +250,9 @@ export const approvalRoleHelp: Record<ApprovalRole, string> = {
   staff: "직원 이상이 볼 수 있습니다.",
   public: "고객을 포함한 모든 사용자가 볼 수 있습니다.",
 };
-export type ApprovalBlock = "format" | "uncertain" | "kind" | "category";
+export type ApprovalBlock = "format" | "uncertain" | "kind" | "category" | "edit";
+// STEP 06D-3: entries this proposal was compared with that are active now; an edited update may only name one of these.
+export type ApprovalTargetOption = { entryId: string; revisionNo: number; title: string | null; content: string | null };
 export type ApprovalPreview = {
   itemId: string;
   action: "create" | "update" | null;
@@ -259,10 +261,25 @@ export type ApprovalPreview = {
   targetId: string | null;
   suggestedRole: ApprovalRole;
   block: ApprovalBlock | null;
+  targets: ApprovalTargetOption[];
+  editable: boolean;
 };
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isRole = (v: unknown): v is ApprovalRole => typeof v === "string" && (approvalRoles as readonly string[]).includes(v);
+function approvalTargets(item: ReviewViewItem): ApprovalTargetOption[] {
+  if (item.referenceMode !== "learning_targets") return [];
+  return item.targets.flatMap(t => {
+    if (t.targetType !== "entry" || t.localStatus !== "active" || t.currentRevisionNo === null || !uuidPattern.test(t.targetId)) return [];
+    const snap = record(t.lastApprovedSnapshot) ? t.lastApprovedSnapshot : {};
+    return [{ entryId: t.targetId, revisionNo: t.currentRevisionNo, title: typeof snap.title === "string" ? snap.title : null, content: typeof snap.content === "string" ? snap.content : null }];
+  });
+}
 export function approvalPreview(item: ReviewViewItem): ApprovalPreview {
+  const result = previewBase(item);
+  // Only a supported learning_fact_v3 item with a readable category can be fixed by an approver edit.
+  return { ...result, targets: approvalTargets(item), editable: result.block !== "format" && result.category !== null };
+}
+function previewBase(item: ReviewViewItem): Omit<ApprovalPreview, "targets" | "editable"> {
   const p = item.proposedSnapshot;
   const base = { itemId: item.itemId, action: null, content: null, category: null, targetId: null, suggestedRole: "owner" as ApprovalRole };
   if (item.targetType !== "entry" || item.operation !== "create" || item.targetId !== null || item.baseRevisionNo !== null || !record(p) || p.format !== "learning_fact_v3" || !record(p.fact) || !record(p.comparison) || !record(p.category)) return { ...base, block: "format" };
@@ -287,7 +304,9 @@ export const approvalBlockMessages: Record<ApprovalBlock, string> = {
   uncertain: "AI가 불확실하다고 표시한 사실은 그대로 승인할 수 없습니다.",
   kind: "중복·충돌·불확실 비교 결과는 신규 등록이나 수정으로 바로 바꿀 수 없습니다.",
   category: "새 카테고리에 있는 기존 지식 수정은 지원하지 않습니다.",
+  edit: "수정할 기존 지식은 이 제안이 비교한 지식 중에서만 고를 수 있습니다.",
 };
+export const approvalEditHint = "‘내용 수정’에서 내용과 등록 방식을 확인하면 승인할 수 있습니다.";
 export const approvalStaleMessages: Record<string, string> = {
   category: "카테고리가 제안 이후 바뀌었거나 같은 이름의 카테고리가 이미 승인되었습니다.",
   target: "수정 대상 지식이 제안 이후 바뀌었거나 더 이상 활성 상태가 아닙니다.",
@@ -298,12 +317,38 @@ export function approvalFailureMessage(v: unknown, previews: ApprovalPreview[]) 
   if (!record(v)) return null;
   const index = typeof v.itemId === "string" ? previews.findIndex(p => p.itemId === v.itemId) : -1;
   const where = index >= 0 ? `항목 ${index + 1}: ` : "";
-  if (v.code === "REVIEW_APPROVAL_STALE" && typeof v.reason === "string" && Object.hasOwn(approvalStaleMessages, v.reason)) return `${where}${approvalStaleMessages[v.reason]} 반려 후 다시 학습시켜 주세요.`;
+  if (v.code === "REVIEW_APPROVAL_STALE" && typeof v.reason === "string" && Object.hasOwn(approvalStaleMessages, v.reason)) return `${where}${approvalStaleMessages[v.reason]} 상세 화면을 다시 열어 최신 내용을 확인한 뒤 내용을 수정해 승인하거나 반려해 주세요.`;
   if (v.code === "REVIEW_NOT_APPROVABLE" && typeof v.reason === "string" && Object.hasOwn(approvalBlockMessages, v.reason)) return `${where}${approvalBlockMessages[v.reason as ApprovalBlock]}`;
   return null;
 }
-export function approvalRequestBody(clientId: string, row: ReviewViewRow, requestId: string, roles: { itemId: string; minimumRole: ApprovalRole }[]) {
-  return { clientId, reviewId: row.reviewId, requestVersion: row.requestVersion, requestId, items: roles.map(r => ({ itemId: r.itemId, minimumRole: r.minimumRole })) };
+// STEP 06D-3: approver edit. The stored proposal is never changed; the edit is sent with the approval only.
+export const APPROVAL_TEXT_MAX = 500;
+export type ApprovalEditDraft = { content: string; action: "new" | "update"; targetId: string | null; categoryName: string };
+export type ApprovalEdit = { content: string; action: "new" | "update"; target: { entryId: string; revisionNo: number } | null; categoryName: string | null };
+export const codePointLength = (s: string) => [...s].length;
+export function approvalEditDraft(p: ApprovalPreview): ApprovalEditDraft {
+  const targetId = p.targetId && p.targets.some(t => t.entryId === p.targetId) ? p.targetId : p.targets[0]?.entryId ?? null;
+  return { content: p.content ?? "", action: p.action === "update" && targetId ? "update" : "new", targetId, categoryName: p.category?.kind === "new" ? p.category.name : "" };
+}
+export function approvalEditRequest(p: ApprovalPreview, d: ApprovalEditDraft): { ok: true; edit: ApprovalEdit } | { ok: false; message: string } {
+  if (!p.editable) return { ok: false, message: approvalBlockMessages.format };
+  const content = d.content.trim();
+  if (!content || codePointLength(d.content) > APPROVAL_TEXT_MAX) return { ok: false, message: `내용은 공백이 아닌 1~${APPROVAL_TEXT_MAX}자로 입력해 주세요.` };
+  if (d.action === "update") {
+    const t = p.targets.find(o => o.entryId === d.targetId);
+    if (!t) return { ok: false, message: "수정할 기존 지식을 선택해 주세요." };
+    return { ok: true, edit: { content, action: "update", target: { entryId: t.entryId, revisionNo: t.revisionNo }, categoryName: null } };
+  }
+  if (p.category?.kind !== "new") return { ok: true, edit: { content, action: "new", target: null, categoryName: null } };
+  const name = d.categoryName.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!name || codePointLength(name) > 200) return { ok: false, message: "새 카테고리 이름은 1~200자로 입력해 주세요." };
+  return { ok: true, edit: { content, action: "new", target: null, categoryName: name === p.category.name ? null : name } };
+}
+export type ApprovalEntry = { itemId: string; minimumRole: ApprovalRole; edit?: ApprovalEdit };
+export function approvalRequestBody(clientId: string, row: ReviewViewRow, requestId: string, entries: ApprovalEntry[]) {
+  return { clientId, reviewId: row.reviewId, requestVersion: row.requestVersion, requestId, items: entries.map(r => r.edit
+    ? { itemId: r.itemId, minimumRole: r.minimumRole, edit: { content: r.edit.content, action: r.edit.action, target: r.edit.target && { entryId: r.edit.target.entryId, revisionNo: r.edit.target.revisionNo }, categoryName: r.edit.categoryName } }
+    : { itemId: r.itemId, minimumRole: r.minimumRole }) };
 }
 export type ReviewApprovalOutcome = { result: "approved"; created: number; updated: number; categoriesCreated: number } | { result: "already_done" };
 const nonNegative = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;

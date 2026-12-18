@@ -180,22 +180,42 @@ export function parseReviewDecisionResult(v:unknown,request:ReviewDecisionReques
 }
 
 // STEP 06D-2: approve an open proposal as a whole. The approver confirms every item's minimum role;
-// the browser never supplies an actor, a status or any knowledge content.
+// the browser never supplies an actor or a status.
+// STEP 06D-3: an item may carry an approver edit: the text to approve and an explicit action. An update names
+// one entry the proposal was compared with and the revision the approver saw. The stored proposal is not changed.
 export type ReviewApprovalRole="owner"|"admin"|"staff"|"public";
-export type ReviewApprovalItem={itemId:string;minimumRole:ReviewApprovalRole};
+export type ReviewApprovalEdit={content:string;action:'new'|'update';target:{entryId:string;revisionNo:number}|null;categoryName:string|null};
+export type ReviewApprovalItem={itemId:string;minimumRole:ReviewApprovalRole;edit?:ReviewApprovalEdit};
 export type ReviewApprovalRequest={clientId:string;reviewId:string;requestVersion:string;requestId:string;items:ReviewApprovalItem[]};
-export const REVIEW_APPROVAL_MAX_ITEMS=50;
+export const REVIEW_APPROVAL_MAX_ITEMS=50, REVIEW_APPROVAL_MAX_TEXT=500, REVIEW_APPROVAL_MAX_BYTES=98304;
+// Same bounds as approve_review_v2: code points, not UTF-16 units; whitespace-only text is refused.
+const codePoints=(s:string)=>[...s].length;
+export const normalizeCategoryName=(s:string)=>s.normalize('NFC').replace(/\s+/g,' ').trim();
+function parseApprovalEdit(e:unknown):ReviewApprovalEdit|null {
+  if(!record(e)||!exact(e,['content','action','target','categoryName'])||typeof e.content!=='string'||codePoints(e.content)<1||codePoints(e.content)>REVIEW_APPROVAL_MAX_TEXT||!/\S/.test(e.content)||!oneOf(e.action,['new','update']))return null;
+  let target:ReviewApprovalEdit['target']=null;
+  if(e.action==='update'){
+    const t=e.target;
+    if(!record(t)||!exact(t,['entryId','revisionNo'])||!validKnowledgeCursor(t.entryId)||typeof t.revisionNo!=='number'||!Number.isInteger(t.revisionNo)||t.revisionNo<1||t.revisionNo>999999999||e.categoryName!==null)return null;
+    target={entryId:t.entryId,revisionNo:t.revisionNo};
+  }else if(e.target!==null)return null;
+  if(e.categoryName!==null&&(typeof e.categoryName!=='string'||codePoints(normalizeCategoryName(e.categoryName))<1||codePoints(normalizeCategoryName(e.categoryName))>200))return null;
+  return {content:e.content,action:e.action as 'new'|'update',target,categoryName:e.categoryName as string|null};
+}
 export function parseReviewApprovalRequest(v:unknown):ReviewApprovalRequest|null {
   if(!record(v)||!exact(v,['clientId','reviewId','requestVersion','requestId','items'])||!validKnowledgeClientId(v.clientId)||!validKnowledgeCursor(v.reviewId)||!validKnowledgeCursor(v.requestId)||!version(v.requestVersion)||!Array.isArray(v.items)||v.items.length<1||v.items.length>REVIEW_APPROVAL_MAX_ITEMS)return null;
   const items:ReviewApprovalItem[]=[],seen=new Set<string>();
   for(const i of v.items){
-    if(!record(i)||!exact(i,['itemId','minimumRole'])||!validKnowledgeCursor(i.itemId)||seen.has(i.itemId)||!oneOf(i.minimumRole,roles))return null;
-    seen.add(i.itemId);items.push({itemId:i.itemId,minimumRole:i.minimumRole as ReviewApprovalRole});
+    if(!record(i)||!(exact(i,['itemId','minimumRole'])||exact(i,['itemId','minimumRole','edit']))||!validKnowledgeCursor(i.itemId)||seen.has(i.itemId)||!oneOf(i.minimumRole,roles))return null;
+    seen.add(i.itemId);
+    if('edit' in i){const edit=parseApprovalEdit(i.edit);if(!edit)return null;items.push({itemId:i.itemId,minimumRole:i.minimumRole as ReviewApprovalRole,edit});}
+    else items.push({itemId:i.itemId,minimumRole:i.minimumRole as ReviewApprovalRole});
   }
+  if(new TextEncoder().encode(JSON.stringify(items)).length>REVIEW_APPROVAL_MAX_BYTES)return null;
   return {clientId:v.clientId,reviewId:v.reviewId,requestVersion:v.requestVersion,requestId:v.requestId,items};
 }
 export const approvalStaleReasons=['version','category','target','duplicate','knowledge_changed'] as const;
-export const approvalBlockReasons=['format','uncertain','kind','category'] as const;
+export const approvalBlockReasons=['format','uncertain','kind','category','edit'] as const;
 export type ReviewApprovalResult=
   {status:'ok';result:'approved';requestVersion:string;created:number;updated:number;categoriesCreated:number}
   |{status:'ok';result:'already_done'}
