@@ -64,6 +64,13 @@ export default function AdminLayout({
                     active: true,
                   },
                   {
+                    id: "reviews",
+                    title: "학습 검토",
+                    href: "/admin/reviews",
+                    icon: "review",
+                    active: true,
+                  },
+                  {
                     id: "clients",
                     title: "고객사 관리",
                     href: "/admin/clients",
