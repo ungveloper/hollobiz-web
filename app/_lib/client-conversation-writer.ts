@@ -7,6 +7,7 @@ import type { LearningCatalog } from "@/app/_lib/learning-structure";
 import type { LearningPlanSnapshot } from "@/app/_lib/learning-comparison";
 import { comparedPlanCurrent, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
+import { parseReviewQueueRequest, parseReviewQueueRows, type ReviewQueueRequest } from "@/app/_lib/review-queue-contract";
 
 export function resolveConversationWriter(id: unknown, env: NodeJS.ProcessEnv = process.env) {
   return resolveTenantKnowledgeCredential(id, "CONVERSATION", env);
@@ -87,4 +88,36 @@ export async function saveCompletedConversation(config:ConversationWriter,actor:
     }
     return true;
   },false);
+}
+
+// STEP 06B-1: metadata only. Reuse the existing writer's TLS, identity, ACL and read-only transaction.
+// This is an internal server function, not an authorization boundary by itself.
+const REVIEW_QUEUE_BODY = "\nbegin\n if p_client is distinct from '__CLIENT_ID__' or p_kind is null or p_kind not in ('proposal','overflow') or p_limit is null or p_limit not between 1 and 50 or (p_after_at is null)<>(p_after_id is null) or (p_after_at is not null and not isfinite(p_after_at)) then return; end if;\n if p_kind='proposal' then\n  return query select r.id,r.conversation_id,r.source_message_id,r.status,r.version,r.created_at from ai_knowledge.change_requests r\n   where r.client_id=p_client and r.status in ('draft','pending','conflict') and (p_after_at is null or (r.created_at,r.id)<(p_after_at,p_after_id))\n   order by r.created_at desc,r.id desc limit p_limit;\n else\n  return query select m.id,m.conversation_id,m.id,m.intent,null::bigint,m.created_at from ai_knowledge.conversation_messages m\n   where m.client_id=p_client and m.role='user' and m.intent='review_overflow' and (p_after_at is null or (m.created_at,m.id)<(p_after_at,p_after_id))\n   order by m.created_at desc,m.id desc limit p_limit;\n end if;\nend; ";
+export async function readConversationReviewQueue(config:ConversationWriter,input:ReviewQueueRequest,signal:AbortSignal) {
+  const request=parseReviewQueueRequest(input);
+  if(!request||request.clientId!==config.id)throw Error("REVIEW_QUEUE_INVALID_INPUT");
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  const page=await withWriter(config,async sql=>{
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const role=config.id+"_review_exec",expected=REVIEW_QUEUE_BODY.replaceAll("__CLIENT_ID__",config.id);
+    const [check]=await sql<{allowed:boolean}[]>`select exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_knowledge.read_review_queue_v1(text,text,timestamptz,uuid,integer)') and r.rolname=${role} and p.prosecdef and p.provolatile='s' and 'row_security=on'=any(p.proconfig) and 'search_path=pg_catalog,pg_temp'=any(array(select replace(x,' ','') from unnest(p.proconfig) q(x))) and p.prosrc=${expected} and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and (a.grantee not in (p.proowner,(select oid from pg_roles where rolname=current_user)) or (a.grantee<>p.proowner and a.is_grantable))))
+    and not exists(select 1 from pg_auth_members m join pg_roles r on r.oid=m.member where r.rolname=${role})
+    and not has_schema_privilege(${role}::name,'ai_knowledge','CREATE')
+    and not exists(select 1 from pg_namespace n where n.nspname in ('ai_billing','platform') and has_schema_privilege(${role}::name,n.oid,'USAGE,CREATE'))
+    and not exists(select 1 from pg_class x join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_knowledge' and x.relkind='r' and (not x.relrowsecurity or has_table_privilege(${role}::name,x.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(${role}::name,x.oid,'INSERT,UPDATE,REFERENCES') or (x.relname not in ('conversation_messages','change_requests') and has_any_column_privilege(${role}::name,x.oid,'SELECT'))))
+    and not exists(select 1 from pg_attribute a join pg_class x on x.oid=a.attrelid join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_knowledge' and a.attnum>0 and not a.attisdropped and ((x.relname='conversation_messages' and a.attname not in ('client_id','id','conversation_id','role','intent','created_at')) or (x.relname='change_requests' and a.attname not in ('client_id','id','conversation_id','source_message_id','status','version','created_at'))) and has_column_privilege(${role}::name,x.oid,a.attnum,'SELECT'))
+    and not has_column_privilege(${role}::name,'ai_knowledge.conversation_messages','content','SELECT') and not has_column_privilege(${role}::name,'ai_knowledge.conversation_messages','billing_request_id','SELECT') and not has_column_privilege(${role}::name,'ai_knowledge.change_requests','proposed_by','SELECT') and not has_column_privilege(${role}::name,'ai_knowledge.change_requests','structure_billing_request_id','SELECT')
+    and (select count(*) from pg_policy p where p.polname='review_queue_metadata_read' and p.polcmd='r' and p.polroles=array[(select oid from pg_roles where rolname=${role})] and p.polrelid in(to_regclass('ai_knowledge.change_requests'),to_regclass('ai_knowledge.conversation_messages')))=2
+    and (select count(*) from pg_index where indexrelid in(to_regclass('ai_knowledge.review_queue_requests_idx'),to_regclass('ai_knowledge.review_queue_overflow_idx')) and indisvalid and indisready)=2 as allowed`;
+    if(check?.allowed!==true)throw Error("REVIEW_QUEUE_BOUNDARY_INVALID");
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const rows=await sql`select review_id,conversation_id,source_message_id,review_status,request_version::text as request_version,
+      case when created_at >= '1000-01-01T00:00:00Z'::timestamptz and created_at < '10000-01-01T00:00:00Z'::timestamptz then to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') else null end as created_at
+      from ai_knowledge.read_review_queue_v1(${config.id},${request.kind},${request.cursor?.createdAt??null}::timestamptz,${request.cursor?.reviewId??null}::uuid,${request.limit}::integer) as q
+      order by q.created_at desc,q.review_id desc`;
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    return parseReviewQueueRows(rows,request);
+  },true);
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  return page;
 }

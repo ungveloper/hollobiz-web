@@ -37,6 +37,7 @@ function fixture(stagedCode='SAVED'){
   if(id==='postgres')return {__esModule:true,default:postgres};
   if(id==='@/app/_lib/client-knowledge-reader')return {resolveTenantKnowledgeCredential:()=>config,validKnowledgeCursor:v=>typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v)};
   if(id==='@/app/_lib/learning-comparison-plan')return {comparedPlanCurrent:()=>true};
+  if(id==='@/app/_lib/review-queue-contract')return {parseReviewQueueRequest:()=>{throw Error('REVIEW_FORBIDDEN');},parseReviewQueueRows:()=>{throw Error('REVIEW_FORBIDDEN');}};
   if(id==='node:crypto'||id==='node:tls')return {};
   throw Error('Unexpected import');
  };
