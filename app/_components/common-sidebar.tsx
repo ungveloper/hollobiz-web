@@ -17,6 +17,7 @@ import { Avatar } from "@base-ui/react/avatar";
 import { Menu } from "@base-ui/react/menu";
 import {
   ChevronsUpDown,
+  ClipboardCheck,
   GalleryVerticalEnd,
   House,
   LayoutGrid,
@@ -28,7 +29,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef } from "react";
 
-const menuIcons = { chat: SquarePen, grid: LayoutGrid, users: Users };
+const menuIcons = { chat: SquarePen, grid: LayoutGrid, users: Users, review: ClipboardCheck };
 
 type SidebarItem = {
   id: string;
