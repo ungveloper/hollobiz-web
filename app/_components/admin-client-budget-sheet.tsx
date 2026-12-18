@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFooter } from "@/app/_shadcn/components/ui/sheet";
 import { installationBadge, type InstallationRecord, type InstallationVerification } from "@/app/_lib/client-installation-status";
 import { AdminDataSkeleton } from "@/app/_components/admin-data-skeleton";
+import AdminClientApiKeys from "@/app/_components/admin-client-api-keys";
 import { Separator } from "@/app/_shadcn/components/ui/separator";
 import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
 import { Button } from "@/app/_shadcn/components/ui/button";
@@ -156,13 +157,16 @@ export default function AdminClientBudgetSheet({client,onClose,onVerified}:{clie
   const installation = <section className="grid min-w-0 gap-3"><div className="grid gap-0.5"><h3 className="font-medium text-foreground">DB 설치 상태</h3><p className="text-sm text-muted-foreground">설치 이력과 마지막 연결 검사 결과를 구분합니다. 검사 성공은 활성화를 의미하지 않습니다.</p></div>
           {client.installations.map(i=>{const badge=installationBadge(i,client.last_check);return <div key={i.component} className="flex items-center justify-between gap-2"><div className="grid gap-0.5"><span>{i.component==="billing"?"비용 및 예산 DB":"AI 학습 DB"} v{i.schema_version}</span><span className="text-xs text-muted-foreground">설치 기록: {badge.installed}</span></div><Badge variant={badge.variant}>{badge.label}</Badge></div>})}
         </section>;
+  const apiKeys = <AdminClientApiKeys clientId={client.id} canIssue={["draft","provisioning","active"].includes(client.status)} busy={busy} onBusy={setBusy}/>;
   const confirmation = confirmClose&&dirty&&<Alert><AlertDescription>저장하지 않은 예산 입력값이 있습니다.<div className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={()=>setConfirmClose(false)}>계속 편집</Button><Button type="button" variant="destructive" disabled={busy} onClick={onClose}>변경 취소 후 닫기</Button></div></AlertDescription></Alert>;
   return <Sheet open onOpenChange={open=>{if(!open)close()}}>
     <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:max-w-none data-[side=right]:sm:max-w-xl" showCloseButton={!busy}>
       <SheetHeader className="shrink-0 pr-12"><SheetTitle className="break-words">{client.display_name}</SheetTitle><SheetDescription className="break-all">{client.id}</SheetDescription><div className="mt-1"><Badge variant={client.status==="failed"?"destructive":client.status==="active"?"default":"secondary"}>{statuses[client.status]??client.status}</Badge></div></SheetHeader>
-      {supported?<BudgetPanel key={`${client.id}:${client.status}`} id={client.id} status={client.status} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy} close={close} closeConfirmation={confirmation} lastCheck={client.last_check??null} onVerified={onVerified}>{installation}</BudgetPanel>:<>
+      {supported?<BudgetPanel key={`${client.id}:${client.status}`} id={client.id} status={client.status} dirty={dirty} onDirty={v=>{setDirty(v);if(!v)setConfirmClose(false)}} busy={busy} onBusy={setBusy} close={close} closeConfirmation={confirmation} lastCheck={client.last_check??null} onVerified={onVerified}>{installation}<Separator/>{apiKeys}</BudgetPanel>:<>
         <div className="grid min-h-0 flex-1 auto-rows-min gap-6 overflow-y-auto overscroll-contain px-4">
           {installation}
+          <Separator/>
+          {apiKeys}
           <Alert><AlertDescription>현재 고객사 상태에서는 예산 관리 및 연결 검사를 할 수 없습니다.</AlertDescription></Alert>
         </div>
         <SheetFooter className="shrink-0"><Button variant="outline" size="sm" type="button" disabled={busy} onClick={close}>닫기</Button></SheetFooter>
