@@ -47,7 +47,7 @@ export default function ToolsModeDialog(): ReactNode {
             어떤 방식이 편하세요?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            고르신 방식은 이 브라우저에 기억해 둘게요. 화면 위쪽 버튼으로 언제든 바꾸실 수 있어요.
+            고르신 방식은 이 브라우저에 기억해 둘게요. 처음이시라면 차근차근 하나씩을 추천해요.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="grid gap-3">

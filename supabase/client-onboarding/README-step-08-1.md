@@ -9,9 +9,9 @@
 - 대상: 컴퓨터가 서툰 소상공인 사장님부터 직원·디자이너까지. 즐겨찾기해 두고 다시 찾게 만드는 "정말 쉽다" 경험. 친근한 존댓말.
 - 차근차근(기본): 한 화면에 한 가지만 묻는 4단계(사진 고르기 → 자를 부분/크기 정하기 → 저장 형식 → 완료). 큰 버튼, 진행 막대, 단계마다 한 문장 안내. 사진을 고르면 자동으로 2단계.
 - 한 화면에서 모두 보기: 기존 펼친 화면.
-- 방식은 localStorage `hollobiz.tools.mode`(guided/all)에 기억. 값이 없으면 업무 도구(/tools 전체 레이아웃)에 처음 들어올 때 AlertDialog로 선택. 도구 제목 옆 전환 버튼으로 바꿔도 저장. 저장이 막힌 브라우저는 이번 방문 동안만.
+- 방식은 localStorage `hollobiz.tools.mode`(guided/all)에 기억. 값이 없으면 업무 도구(/tools 전체 레이아웃)에 처음 들어올 때 AlertDialog로 선택. (2026-12-21 대표님 요청으로 제목 옆 전환 버튼은 제거, 차근차근 기본 유지.) 저장이 막힌 브라우저는 이번 방문 동안만.
 - 완료 후: 저장 파일 이름 안내, 한 번 더 저장, 처음부터, "이어서 이런 것도 해 보세요"(자르기↔크기 조절 우선, 같은 분류 최대 3개), "이 사진으로 이어서 하기"는 결과 이미지를 다시 올리지 않고 다음 도구로 넘김(같은 탭 메모리, 한 번 꺼내면 비움), 즐겨찾기 안내(Ctrl/⌘+D, 휴대폰은 메뉴). 유료 서비스 홍보 없음.
-- 재사용: `tools-step-frame.tsx`(단계 틀), `tools-mode-dialog.tsx`·`tools-mode-toggle.tsx`·`use-tools-mode.ts`(방식), `tools-done-panel.tsx`(완료·추천, NEXT_TOOLS에 관계 추가), `image-handoff.ts`(이어서 하기).
+- 재사용: `tools-step-frame.tsx`(단계 틀), `tools-mode-dialog.tsx`·`use-tools-mode.ts`(방식), `tools-guide.tsx`(제목 오른쪽 "사용 방법" 버튼 → 오른쪽 Sheet, ToolsContent `headerActionInline`으로 모바일도 한 줄), `tools-done-panel.tsx`(완료·추천, NEXT_TOOLS에 관계 추가), `image-handoff.ts`(이어서 하기).
 
 ## 제한
 - 입력 PNG·JPG·WebP·GIF(첫 장면만), 30MB 이하. 가로·세로 8192px, 전체 16,777,216화소 이하(모바일 Safari 캔버스 한도). 출력도 같은 한도.

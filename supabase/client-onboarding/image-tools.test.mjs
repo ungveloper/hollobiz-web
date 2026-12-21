@@ -97,7 +97,7 @@ test('size input parsing rejects decimals, signs, text and huge values',()=>{
 });
 
 test('image tool pages stay browser-only: no fetch, upload or server route',()=>{
-  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-mode-dialog.tsx','app/_components/tools-mode-toggle.tsx','app/_hooks/use-tools-mode.ts','app/_lib/image-handoff.ts'];
+  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-mode-dialog.tsx','app/_components/tools-guide.tsx','app/_hooks/use-tools-mode.ts','app/_lib/image-handoff.ts'];
   for(const f of files){
     const s=read(f);
     assert.doesNotMatch(s,/\bfetch\(|XMLHttpRequest|sendBeacon|FormData|WebSocket|supabase/i,f);
