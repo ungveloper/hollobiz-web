@@ -339,3 +339,200 @@ export function savedPercent(before: number, after: number): number {
   if (!(before > 0)) return 0;
   return Math.round(((before - after) / before) * 100);
 }
+
+/* ---------- 회전·뒤집기 ---------- */
+
+// 원본에 적용할 방향: 시계 방향 90° 회전 횟수와 원본 기준 좌우·상하 뒤집기.
+// 그릴 때는 원본을 먼저 뒤집고(flip) 그다음 돌린다(turns).
+export type ImageOrientation = {
+  turns: 0 | 1 | 2 | 3;
+  flipX: boolean;
+  flipY: boolean;
+};
+
+export const ORIENTATION_NONE: ImageOrientation = { turns: 0, flipX: false, flipY: false };
+
+export function rotateOrientation(
+  o: ImageOrientation,
+  direction: "left" | "right",
+): ImageOrientation {
+  const turns = ((o.turns + (direction === "right" ? 1 : 3)) % 4) as ImageOrientation["turns"];
+  return { ...o, turns };
+}
+
+// 화면에 보이는 방향 기준으로 뒤집는다. 90°/270° 돌린 상태에서는 원본의 반대 축이 화면 가로가 된다.
+export function flipOrientation(
+  o: ImageOrientation,
+  axis: "horizontal" | "vertical",
+): ImageOrientation {
+  const sideways = o.turns % 2 === 1;
+  const flipSourceX = (axis === "horizontal") !== sideways;
+  return flipSourceX ? { ...o, flipX: !o.flipX } : { ...o, flipY: !o.flipY };
+}
+
+// 같은 모양을 한 가지로 맞춘다(좌우+상하 뒤집기 = 180° 회전)
+export function normalizeOrientation(o: ImageOrientation): ImageOrientation {
+  if (o.flipX && o.flipY) {
+    return { turns: ((o.turns + 2) % 4) as ImageOrientation["turns"], flipX: false, flipY: false };
+  }
+  return o;
+}
+
+export function isOrientationNone(o: ImageOrientation): boolean {
+  const n = normalizeOrientation(o);
+  return n.turns === 0 && !n.flipX && !n.flipY;
+}
+
+export function orientedSize(
+  width: number,
+  height: number,
+  o: ImageOrientation,
+): { width: number; height: number } {
+  return o.turns % 2 === 1 ? { width: height, height: width } : { width, height };
+}
+
+// 원본 좌표 (x, y)가 결과 이미지에서 놓이는 좌표(픽셀 중심 기준 검증용)
+export function orientPoint(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  o: ImageOrientation,
+): { x: number; y: number } {
+  let px = o.flipX ? width - x : x;
+  let py = o.flipY ? height - y : y;
+  for (let i = 0; i < o.turns; i += 1) {
+    // 시계 방향 90°: (x, y) → (h - y, x), 가로·세로가 바뀐다
+    const h = i % 2 === 0 ? height : width;
+    [px, py] = [h - py, px];
+  }
+  return { x: px, y: py };
+}
+
+/* ---------- 글자 넣기(워터마크) ---------- */
+
+export const WATERMARK_MAX_LENGTH = 40;
+
+export type WatermarkPosition =
+  | "bottom-right"
+  | "bottom-left"
+  | "top-right"
+  | "top-left"
+  | "center"
+  | "tile";
+export type WatermarkSize = "small" | "medium" | "large";
+export type WatermarkColor = "white" | "black";
+export type WatermarkStrength = "light" | "normal" | "strong";
+
+export type WatermarkOptions = {
+  text: string;
+  position: WatermarkPosition;
+  size: WatermarkSize;
+  color: WatermarkColor;
+  strength: WatermarkStrength;
+};
+
+export const WATERMARK_POSITIONS: readonly { value: WatermarkPosition; label: string }[] = [
+  { value: "bottom-right", label: "오른쪽 아래" },
+  { value: "bottom-left", label: "왼쪽 아래" },
+  { value: "top-right", label: "오른쪽 위" },
+  { value: "top-left", label: "왼쪽 위" },
+  { value: "center", label: "가운데" },
+  { value: "tile", label: "사진 전체에 여러 번" },
+];
+
+export const WATERMARK_SIZES: readonly { value: WatermarkSize; label: string; ratio: number }[] = [
+  { value: "small", label: "작게", ratio: 0.035 },
+  { value: "medium", label: "보통", ratio: 0.055 },
+  { value: "large", label: "크게", ratio: 0.085 },
+];
+
+export const WATERMARK_COLORS: readonly { value: WatermarkColor; label: string }[] = [
+  { value: "white", label: "흰 글자" },
+  { value: "black", label: "검은 글자" },
+];
+
+export const WATERMARK_STRENGTHS: readonly {
+  value: WatermarkStrength;
+  label: string;
+  alpha: number;
+}[] = [
+  { value: "light", label: "연하게", alpha: 0.4 },
+  { value: "normal", label: "보통", alpha: 0.65 },
+  { value: "strong", label: "진하게", alpha: 0.9 },
+];
+
+export const WATERMARK_DEFAULTS: Omit<WatermarkOptions, "text"> = {
+  position: "bottom-right",
+  size: "medium",
+  color: "white",
+  strength: "normal",
+};
+
+// 한 줄로 만들고 앞뒤 공백을 지운 뒤 최대 길이로 자른다(글자 단위)
+export function cleanWatermarkText(text: string): string {
+  const oneLine = text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return Array.from(oneLine).slice(0, WATERMARK_MAX_LENGTH).join("");
+}
+
+// 글자 크기(px): 사진 짧은 변 기준 비율, 최소 12px
+export function watermarkFontPx(width: number, height: number, size: WatermarkSize): number {
+  const ratio = WATERMARK_SIZES.find((s) => s.value === size)?.ratio ?? 0.055;
+  return Math.max(12, Math.round(Math.min(width, height) * ratio));
+}
+
+export function watermarkAlpha(strength: WatermarkStrength): number {
+  return WATERMARK_STRENGTHS.find((s) => s.value === strength)?.alpha ?? 0.65;
+}
+
+// 한 번 넣을 때 글자 상자의 왼쪽 위 좌표. 글자가 사진보다 넓으면 왼쪽 여백부터 시작한다.
+export function watermarkBox(
+  width: number,
+  height: number,
+  textWidth: number,
+  textHeight: number,
+  position: Exclude<WatermarkPosition, "tile">,
+  margin: number,
+): { x: number; y: number } {
+  const left = margin;
+  const right = Math.max(margin, width - margin - textWidth);
+  const top = margin;
+  const bottom = Math.max(margin, height - margin - textHeight);
+  switch (position) {
+    case "bottom-right":
+      return { x: right, y: bottom };
+    case "bottom-left":
+      return { x: left, y: bottom };
+    case "top-right":
+      return { x: right, y: top };
+    case "top-left":
+      return { x: left, y: top };
+    case "center":
+      return {
+        x: Math.max(0, (width - textWidth) / 2),
+        y: Math.max(0, (height - textHeight) / 2),
+      };
+  }
+}
+
+// 여러 번 넣기: 사진 중심을 기준으로 기울인 좌표계에서 글자를 놓을 중심점들(사진을 덮을 만큼)
+export function watermarkTiles(
+  width: number,
+  height: number,
+  textWidth: number,
+  textHeight: number,
+): { x: number; y: number }[] {
+  const stepX = Math.max(textWidth * 1.6, textHeight * 4);
+  const stepY = textHeight * 4;
+  const reach = Math.hypot(width, height) / 2 + Math.max(stepX, stepY);
+  const points: { x: number; y: number }[] = [];
+  let row = 0;
+  for (let y = -reach; y <= reach; y += stepY, row += 1) {
+    const shift = row % 2 === 0 ? 0 : stepX / 2;
+    for (let x = -reach + shift; x <= reach; x += stepX) {
+      points.push({ x, y });
+      if (points.length >= 2000) return points;
+    }
+  }
+  return points;
+}

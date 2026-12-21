@@ -1,4 +1,12 @@
-import { Crop, FileDown, Repeat2, Scaling, type LucideIcon } from "lucide-react";
+import {
+  Crop,
+  FileDown,
+  Repeat2,
+  RotateCw,
+  Scaling,
+  Type,
+  type LucideIcon,
+} from "lucide-react";
 
 export type ToolsNavItem = {
   label: string;
@@ -35,6 +43,18 @@ export const TOOLS_NAVS = [
         description: "PNG, JPG, WebP 형식으로 바꿉니다.",
         href: "/tools/image-convert",
         icon: Repeat2,
+      },
+      {
+        label: "이미지 돌리기·뒤집기",
+        description: "누운 사진을 바로 세우거나 거울처럼 뒤집습니다.",
+        href: "/tools/image-rotate",
+        icon: RotateCw,
+      },
+      {
+        label: "이미지에 글자 넣기",
+        description: "가게 이름이나 연락처를 워터마크로 넣습니다.",
+        href: "/tools/image-watermark",
+        icon: Type,
       },
     ],
   },
