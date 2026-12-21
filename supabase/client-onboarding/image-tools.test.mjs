@@ -157,7 +157,7 @@ test('convert hides the current format; compress previews every level before sav
   assert.match(c,/previews\.image === image && previews\.shrink === shrink/);
 });
 
-// STEP 08-1c: rotate/flip and text watermark helpers.
+// STEP 08-1c: rotate/flip helpers.
 const N=v.ORIENTATION_NONE;
 const corners=(w,h,o)=>[[0,0],[w,0],[0,h],[w,h]].map(([x,y])=>v.orientPoint(x,y,w,h,o));
 
@@ -198,31 +198,4 @@ test('orientation normalizes and detects no change',()=>{
   assert.equal(v.isOrientationNone(v.rotateOrientation(N,'left')),false);
   // 정규화해도 결과 모양은 같다
   assert.deepEqual(corners(4,2,both),corners(4,2,v.normalizeOrientation(both)));
-});
-
-test('watermark text is one line, trimmed and limited to 40 characters',()=>{
-  assert.equal(v.cleanWatermarkText('  가게\n이름\t  010 '),'가게 이름 010');
-  assert.equal(v.cleanWatermarkText('   '),'');
-  assert.equal(Array.from(v.cleanWatermarkText('가'.repeat(60))).length,40);
-  assert.equal(Array.from(v.cleanWatermarkText('😀'.repeat(50))).length,40);
-});
-
-test('watermark size, alpha and placement stay inside the photo',()=>{
-  assert.equal(v.watermarkFontPx(2000,1000,'medium'),55);
-  assert.equal(v.watermarkFontPx(100,100,'small'),12);
-  assert.ok(v.watermarkFontPx(1000,1000,'large')>v.watermarkFontPx(1000,1000,'medium'));
-  assert.ok(v.watermarkAlpha('light')<v.watermarkAlpha('strong'));
-  for(const p of ['bottom-right','bottom-left','top-right','top-left','center']){
-    const b=v.watermarkBox(1000,600,300,60,p,40);
-    assert.ok(b.x>=0&&b.y>=0&&b.x+300<=1000&&b.y+60<=600,p);
-  }
-  assert.deepEqual(v.watermarkBox(1000,600,300,60,'bottom-right',40),{x:660,y:500});
-  assert.deepEqual(v.watermarkBox(1000,600,300,60,'center',40),{x:350,y:270});
-  // 글자가 사진보다 넓어도 왼쪽 여백부터 시작한다
-  assert.deepEqual(v.watermarkBox(200,100,500,30,'bottom-right',10),{x:10,y:60});
-  const tiles=v.watermarkTiles(1000,600,200,40);
-  assert.ok(tiles.length>10&&tiles.length<=2000);
-  const reach=Math.hypot(1000,600)/2;
-  assert.ok(tiles.some(t=>t.x<=-reach)&&tiles.some(t=>t.x>=reach-320)&&tiles.some(t=>t.y<=-reach)&&tiles.some(t=>t.y>=reach-160));
-  assert.ok(v.watermarkTiles(8192,8192,10,12).length<=2000);
 });

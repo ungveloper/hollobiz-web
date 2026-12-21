@@ -4,7 +4,6 @@ import {
   Repeat2,
   RotateCw,
   Scaling,
-  Type,
   type LucideIcon,
 } from "lucide-react";
 
@@ -49,12 +48,6 @@ export const TOOLS_NAVS = [
         description: "누운 사진을 바로 세우거나 거울처럼 뒤집습니다.",
         href: "/tools/image-rotate",
         icon: RotateCw,
-      },
-      {
-        label: "이미지에 글자 넣기",
-        description: "가게 이름이나 연락처를 워터마크로 넣습니다.",
-        href: "/tools/image-watermark",
-        icon: Type,
       },
     ],
   },

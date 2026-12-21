@@ -5,6 +5,11 @@ import ToolsImageOutput from "@/app/_components/tools-image-output";
 import ToolsImagePicker from "@/app/_components/tools-image-picker";
 import ToolsStepFrame from "@/app/_components/tools-step-frame";
 import { useImageFile } from "@/app/_hooks/use-image-file";
+import {
+  estimatedOrRender,
+  imageKey,
+  useOutputEstimates,
+} from "@/app/_hooks/use-output-estimates";
 import { downloadBlob, renderImage } from "@/app/_lib/image-canvas";
 import {
   outputFileName,
@@ -51,18 +56,30 @@ export default function ToolsImageConvert(): ReactNode {
     setStep(1);
   };
 
+  // 형식 고르는 단계에서 형식별 예상 용량(실제로 만든 파일)을 계산한다
+  const render = (target: ImageOutputType) =>
+    image
+      ? renderImage(
+          image.bitmap,
+          { x: 0, y: 0, width: image.width, height: image.height },
+          image.width,
+          image.height,
+          target,
+        )
+      : Promise.resolve(null);
+  const estimates = useOutputEstimates(
+    image && step === 2 ? imageKey(image) : null,
+    render,
+    type,
+    image?.file.type,
+  );
+
   const save = async () => {
     if (!image) return;
     setSaving(true);
     setError(null);
     try {
-      const blob = await renderImage(
-        image.bitmap,
-        { x: 0, y: 0, width: image.width, height: image.height },
-        image.width,
-        image.height,
-        type,
-      );
+      const blob = await estimatedOrRender(estimates, type, render);
       if (!blob) {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
         return;
@@ -148,6 +165,8 @@ export default function ToolsImageConvert(): ReactNode {
             onTypeChange={setType}
             disabled={saving}
             exclude={image.file.type}
+            estimates={estimates}
+            originalBytes={image.file.size}
           />
         </ToolsStepFrame>
       )}

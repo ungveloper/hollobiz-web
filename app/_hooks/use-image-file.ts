@@ -63,14 +63,11 @@ export function useImageFile(onLoad?: (image: LoadedImage) => void) {
     queueMicrotask(() => void select(file));
   }, [select]);
 
-  useEffect(
-    () => () => {
-      requestNo.current += 1;
-      releaseImage(current.current);
-      current.current = null;
-    },
-    [],
-  );
+  // 페이지를 떠날 때 이미지를 직접 닫지 않는다. Next.js(cacheComponents)는 다른 페이지로
+  // 이동해도 화면 상태를 숨겨서 보관했다가 돌아오면 그대로 보여주는데, 이때 effect 정리가
+  // 먼저 실행된다. 여기서 닫으면 돌아왔을 때 닫힌 이미지를 그리다 오류가 난다
+  // (InvalidStateError: The image source is detached). 페이지가 완전히 사라지면
+  // 브라우저가 메모리를 정리하고, 다른 사진을 고르면 replace()가 이전 이미지를 바로 닫는다.
 
   return { image, error, loading, select, clear, setError };
 }
