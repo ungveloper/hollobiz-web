@@ -156,3 +156,73 @@ test('convert hides the current format; compress previews every level before sav
   assert.match(c,/cancelled = true/);
   assert.match(c,/previews\.image === image && previews\.shrink === shrink/);
 });
+
+// STEP 08-1c: rotate/flip and text watermark helpers.
+const N=v.ORIENTATION_NONE;
+const corners=(w,h,o)=>[[0,0],[w,0],[0,h],[w,h]].map(([x,y])=>v.orientPoint(x,y,w,h,o));
+
+test('rotate left/right cycles and swaps size',()=>{
+  let o=N;
+  for(let i=0;i<4;i++) o=v.rotateOrientation(o,'right');
+  assert.deepEqual(o,N);
+  assert.equal(v.rotateOrientation(N,'left').turns,3);
+  assert.deepEqual(v.orientedSize(400,300,v.rotateOrientation(N,'right')),{width:300,height:400});
+  assert.deepEqual(v.orientedSize(400,300,{turns:2,flipX:false,flipY:false}),{width:400,height:300});
+  // 오른쪽으로 한 번: 왼쪽 위 모서리가 오른쪽 위로 간다
+  assert.deepEqual(corners(4,2,{turns:1,flipX:false,flipY:false})[0],{x:2,y:0});
+  // 왼쪽으로 한 번: 왼쪽 위 모서리가 왼쪽 아래로 간다
+  assert.deepEqual(corners(4,2,{turns:3,flipX:false,flipY:false})[0],{x:0,y:4});
+});
+
+test('flips follow what the user sees, even after rotating',()=>{
+  // 돌리지 않은 상태: 좌우 뒤집기 = 왼쪽 위 → 오른쪽 위
+  assert.deepEqual(corners(4,2,v.flipOrientation(N,'horizontal'))[0],{x:4,y:0});
+  assert.deepEqual(corners(4,2,v.flipOrientation(N,'vertical'))[0],{x:0,y:2});
+  // 오른쪽으로 돌린 뒤 좌우 뒤집기: 화면에서 본 왼쪽 위↔오른쪽 위가 바뀌어야 한다
+  for(const turns of [0,1,2,3]){
+    const o={turns,flipX:false,flipY:false};
+    const size=v.orientedSize(4,2,o);
+    const before=corners(4,2,o), afterH=corners(4,2,v.flipOrientation(o,'horizontal')), afterV=corners(4,2,v.flipOrientation(o,'vertical'));
+    before.forEach((p,i)=>{
+      assert.deepEqual(afterH[i],{x:size.width-p.x,y:p.y},`h turns ${turns}`);
+      assert.deepEqual(afterV[i],{x:p.x,y:size.height-p.y},`v turns ${turns}`);
+    });
+  }
+});
+
+test('orientation normalizes and detects no change',()=>{
+  assert.equal(v.isOrientationNone(N),true);
+  const both=v.flipOrientation(v.flipOrientation(N,'horizontal'),'vertical');
+  assert.deepEqual(v.normalizeOrientation(both),{turns:2,flipX:false,flipY:false});
+  assert.equal(v.isOrientationNone(v.flipOrientation(v.flipOrientation(N,'horizontal'),'horizontal')),true);
+  assert.equal(v.isOrientationNone(v.rotateOrientation(N,'left')),false);
+  // 정규화해도 결과 모양은 같다
+  assert.deepEqual(corners(4,2,both),corners(4,2,v.normalizeOrientation(both)));
+});
+
+test('watermark text is one line, trimmed and limited to 40 characters',()=>{
+  assert.equal(v.cleanWatermarkText('  가게\n이름\t  010 '),'가게 이름 010');
+  assert.equal(v.cleanWatermarkText('   '),'');
+  assert.equal(Array.from(v.cleanWatermarkText('가'.repeat(60))).length,40);
+  assert.equal(Array.from(v.cleanWatermarkText('😀'.repeat(50))).length,40);
+});
+
+test('watermark size, alpha and placement stay inside the photo',()=>{
+  assert.equal(v.watermarkFontPx(2000,1000,'medium'),55);
+  assert.equal(v.watermarkFontPx(100,100,'small'),12);
+  assert.ok(v.watermarkFontPx(1000,1000,'large')>v.watermarkFontPx(1000,1000,'medium'));
+  assert.ok(v.watermarkAlpha('light')<v.watermarkAlpha('strong'));
+  for(const p of ['bottom-right','bottom-left','top-right','top-left','center']){
+    const b=v.watermarkBox(1000,600,300,60,p,40);
+    assert.ok(b.x>=0&&b.y>=0&&b.x+300<=1000&&b.y+60<=600,p);
+  }
+  assert.deepEqual(v.watermarkBox(1000,600,300,60,'bottom-right',40),{x:660,y:500});
+  assert.deepEqual(v.watermarkBox(1000,600,300,60,'center',40),{x:350,y:270});
+  // 글자가 사진보다 넓어도 왼쪽 여백부터 시작한다
+  assert.deepEqual(v.watermarkBox(200,100,500,30,'bottom-right',10),{x:10,y:60});
+  const tiles=v.watermarkTiles(1000,600,200,40);
+  assert.ok(tiles.length>10&&tiles.length<=2000);
+  const reach=Math.hypot(1000,600)/2;
+  assert.ok(tiles.some(t=>t.x<=-reach)&&tiles.some(t=>t.x>=reach-320)&&tiles.some(t=>t.y<=-reach)&&tiles.some(t=>t.y>=reach-160));
+  assert.ok(v.watermarkTiles(8192,8192,10,12).length<=2000);
+});
