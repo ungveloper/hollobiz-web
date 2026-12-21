@@ -1,4 +1,4 @@
-import { Crop, Scaling, type LucideIcon } from "lucide-react";
+import { Crop, FileDown, Repeat2, Scaling, type LucideIcon } from "lucide-react";
 
 export type ToolsNavItem = {
   label: string;
@@ -23,6 +23,18 @@ export const TOOLS_NAVS = [
         description: "이미지를 원하는 크기로 변경합니다.",
         href: "/tools/image-resize",
         icon: Scaling,
+      },
+      {
+        label: "이미지 용량 줄이기",
+        description: "화질은 지키고 파일 용량만 가볍게 줄입니다.",
+        href: "/tools/image-compress",
+        icon: FileDown,
+      },
+      {
+        label: "이미지 형식 바꾸기",
+        description: "PNG, JPG, WebP 형식으로 바꿉니다.",
+        href: "/tools/image-convert",
+        icon: Repeat2,
       },
     ],
   },
