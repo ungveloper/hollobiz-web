@@ -67,12 +67,8 @@ export default function ToolsImageConvert(): ReactNode {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
         return;
       }
-      // 형식만 바뀌면 이름은 그대로(확장자만 변경), 같은 형식이면 "-copy"를 붙인다
-      const name = outputFileName(
-        image.file.name,
-        image.file.type === type ? "copy" : "",
-        type,
-      );
+      // 형식만 바뀌므로 이름은 그대로 두고 확장자만 바꾼다(지금 형식은 선택지에 없음)
+      const name = outputFileName(image.file.name, "", type);
       downloadBlob(blob, name);
       setSaved(new File([blob], name, { type }));
       setStep(3);
@@ -120,7 +116,7 @@ export default function ToolsImageConvert(): ReactNode {
           step={2}
           total={TOTAL_STEPS}
           title="어떤 형식으로 바꿀까요?"
-          hint={`지금 사진은 ${inputLabel} 파일이에요.${image.file.type === "image/gif" ? " 움직이는 GIF는 첫 장면만 저장돼요." : ""}`}
+          hint={`지금 사진은 ${inputLabel} 파일이에요. 바꿀 형식을 골라 주세요.${image.file.type === "image/gif" ? " 움직이는 GIF는 첫 장면만 저장돼요." : ""}`}
           footer={
             <>
               <Button
@@ -147,7 +143,12 @@ export default function ToolsImageConvert(): ReactNode {
             </>
           }
         >
-          <ToolsImageOutput type={type} onTypeChange={setType} disabled={saving} />
+          <ToolsImageOutput
+            type={type}
+            onTypeChange={setType}
+            disabled={saving}
+            exclude={image.file.type}
+          />
         </ToolsStepFrame>
       )}
 

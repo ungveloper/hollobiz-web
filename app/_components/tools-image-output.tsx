@@ -19,14 +19,16 @@ export default function ToolsImageOutput({
   type,
   onTypeChange,
   disabled = false,
+  exclude,
 }: {
   type: ImageOutputType;
   onTypeChange: (type: ImageOutputType) => void;
   disabled?: boolean;
+  exclude?: string; // 이 형식은 선택지에서 뺀다(예: 형식 바꾸기에서 지금 형식)
 }): ReactNode {
   return (
     <div role="radiogroup" aria-label="저장 형식" className="grid gap-3">
-      {IMAGE_OUTPUT_OPTIONS.map((option) => {
+      {IMAGE_OUTPUT_OPTIONS.filter((option) => option.value !== exclude).map((option) => {
         const selected = option.value === type;
         return (
           <button

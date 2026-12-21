@@ -147,3 +147,12 @@ test('new image tools are listed and recommended to each other',()=>{
   assert.match(done,/"\/tools\/image-compress": \["\/tools\/image-convert"/);
   assert.match(done,/"\/tools\/image-convert": \["\/tools\/image-compress"/);
 });
+
+test('convert hides the current format; compress previews every level before saving',()=>{
+  assert.match(read('app/_components/tools-image-output.tsx'),/filter\(\(option\) => option\.value !== exclude\)/);
+  assert.match(read('app/_components/tools-image-convert.tsx'),/exclude=\{image\.file\.type\}/);
+  const c=read('app/_components/tools-image-compress.tsx');
+  assert.match(c,/for \(const value of \["normal", "light", "strong"\] as const\)/);
+  assert.match(c,/cancelled = true/);
+  assert.match(c,/previews\.image === image && previews\.shrink === shrink/);
+});
