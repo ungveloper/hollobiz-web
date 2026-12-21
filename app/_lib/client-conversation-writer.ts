@@ -7,6 +7,7 @@ import type { LearningCatalog } from "@/app/_lib/learning-structure";
 import type { LearningPlanSnapshot } from "@/app/_lib/learning-comparison";
 import { comparedPlanCurrent, type ComparedLearningPlan } from "@/app/_lib/learning-comparison-plan";
 import type { StoredConversationIntent } from "@/app/_lib/conversation-intent";
+import { parseWorkCreateResult, parseWorkListResult, parseWorkReadResult, parseWorkStatusResult, WORK_PAGE_SIZE, type WorkAction, type WorkRole } from "@/app/_lib/work-request-contract";
 import { parseReviewQueueRequest, parseReviewQueueRows, type ReviewQueueRequest, parseReviewDetailRequest, parseReviewDetailResult, parseReviewCurrentResult, type ReviewDetailRequest, parseReviewDecisionRequest, parseReviewDecisionResult, type ReviewDecisionRequest, parseReviewApprovalRequest, parseReviewApprovalResult, type ReviewApprovalRequest, parseReviewHistoryRequest, parseReviewHistoryRows, type ReviewHistoryRequest, parseReviewHistoryDetailRequest, parseReviewHistoryDetailResult, type ReviewHistoryDetailRequest, parseKnowledgeRevisionsRequest, parseKnowledgeRevisionsResult, type KnowledgeRevisionsRequest, parseKnowledgeRestoreRequest, parseKnowledgeRestoreResult, type KnowledgeRestoreRequest } from "@/app/_lib/review-queue-contract";
 
 export function resolveConversationWriter(id: unknown, env: NodeJS.ProcessEnv = process.env) {
@@ -361,5 +362,103 @@ export async function restoreKnowledgeRevision(config:ConversationWriter,input:K
     if(rows.length!==1)throw Error("KNOWLEDGE_RESTORE_INVALID_RESULT");
     // A restore is committed with the transaction; an abort after this point must not hide the outcome.
     return parseKnowledgeRestoreResult(rows[0].result,request);
+  },false);
+}
+
+// STEP 09-1: customer work requests in the separate ai_work schema. Executor <id>_work_exec owns four entry points (and one
+// pure helper); the writer login may only execute them. The trusted caller derives actor, e-mail and membership role from
+// the live customer session under the tenant runtime lock; nothing here accepts them from a browser.
+const WORK_LIST_BODY = "\ndeclare v record; items jsonb:='[]'::jsonb; counts jsonb; n integer:=0; more boolean:=false;\nbegin\n if p_client is distinct from '__CLIENT_ID__' or p_actor is null or p_role is null or p_role not in ('owner','admin','staff') or (p_status is not null and p_status not in ('open','in_progress','done','cancelled'))\n  or p_limit is null or p_limit<1 or p_limit>50 or ((p_cursor_created is null)<>(p_cursor_id is null)) or (p_cursor_created is not null and not isfinite(p_cursor_created)) then return '{\"status\":\"invalid\"}'::jsonb; end if;\n select jsonb_build_object('open',count(*) filter(where x.status='open'),'in_progress',count(*) filter(where x.status='in_progress'),'done',count(*) filter(where x.status='done'),'cancelled',count(*) filter(where x.status='cancelled')) into counts\n  from ai_work.work_requests x where x.client_id=p_client;\n for v in select x.id,x.kind,x.title,x.due_date,x.status,x.created_by,x.created_by_email,x.created_at,x.updated_at,x.version from ai_work.work_requests x\n  where x.client_id=p_client and (p_status is null or x.status=p_status) and (p_cursor_created is null or (x.created_at,x.id)<(p_cursor_created,p_cursor_id))\n  order by x.created_at desc,x.id desc limit p_limit+1 loop\n  n:=n+1;\n  if n>p_limit then more:=true; exit; end if;\n  items:=items||jsonb_build_array(jsonb_build_object('id',v.id,'kind',v.kind,'title',v.title,'dueDate',to_char(v.due_date,'YYYY-MM-DD'),'status',v.status,'createdByEmail',v.created_by_email,'mine',v.created_by=p_actor,\n   'createdAt',to_char(v.created_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'updatedAt',to_char(v.updated_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'version',v.version::text));\n end loop;\n return jsonb_build_object('status','ok','items',items,'hasMore',more,'counts',counts);\nend; ";
+const WORK_READ_BODY = "\ndeclare q record; v record; events jsonb:='[]'::jsonb; n bigint;\nbegin\n if p_client is distinct from '__CLIENT_ID__' or p_actor is null or p_role is null or p_role not in ('owner','admin','staff') or p_id is null then return '{\"status\":\"invalid\"}'::jsonb; end if;\n select x.id,x.kind,x.title,x.details,x.due_date,x.status,x.created_by,x.created_by_email,x.created_at,x.updated_at,x.version into q from ai_work.work_requests x where x.client_id=p_client and x.id=p_id;\n if not found then return '{\"status\":\"not_found\"}'::jsonb; end if;\n select count(*) into n from (select 1 from ai_work.work_request_events x where x.client_id=p_client and x.request_id=p_id limit 201) bounded;\n if n>200 then return '{\"status\":\"too_large\"}'::jsonb; end if;\n for v in select x.actor_email,x.actor_role,x.action,x.from_status,x.to_status,x.note,x.created_at from ai_work.work_request_events x where x.client_id=p_client and x.request_id=p_id order by x.created_at,x.id loop\n  events:=events||jsonb_build_array(jsonb_build_object('actorEmail',v.actor_email,'actorRole',v.actor_role,'action',v.action,'fromStatus',v.from_status,'toStatus',v.to_status,'note',v.note,\n   'createdAt',to_char(v.created_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')));\n end loop;\n return jsonb_build_object('status','ok','request',jsonb_build_object('id',q.id,'kind',q.kind,'title',q.title,'details',q.details,'dueDate',to_char(q.due_date,'YYYY-MM-DD'),'status',q.status,'createdByEmail',q.created_by_email,'mine',q.created_by=p_actor,\n  'createdAt',to_char(q.created_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'updatedAt',to_char(q.updated_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'version',q.version::text,\n  'allowedStatuses',to_jsonb(ai_work.allowed_work_statuses_v1(p_role,q.created_by=p_actor,q.status)),'events',events));\nend; ";
+const WORK_CREATE_BODY = "\ndeclare done record; rid uuid; ts timestamptz;\nbegin\n if p_client is distinct from '__CLIENT_ID__' or p_actor is null or p_email is null or char_length(p_email) not between 3 and 254 or p_role is null or p_role not in ('owner','admin','staff') or p_request_id is null\n  or p_kind is null or p_kind not in ('inquiry','booking','task') or p_title is null or char_length(p_title) not between 1 and 120 or p_title<>btrim(p_title) or p_title ~ '[[:cntrl:]]'\n  or p_details is null or char_length(p_details)>2000 or p_details ~ '[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]' or (p_due_date is not null and p_due_date not between '2000-01-01' and '2100-12-31') then return '{\"status\":\"invalid\"}'::jsonb; end if;\n if current_setting('transaction_isolation')<>'read committed' then return '{\"status\":\"invalid\"}'::jsonb; end if;\n perform pg_advisory_xact_lock(hashtextextended('ai_work:mutation:v1:'||p_client,0));\n select x.request_id,x.action,x.actor_user_id into done from ai_work.work_request_events x where x.client_id=p_client and x.correlation_id=p_request_id;\n if found then\n  if done.action='created' and done.actor_user_id=p_actor then return jsonb_build_object('status','ok','result','already_done','id',done.request_id); end if;\n  return '{\"status\":\"invalid\"}'::jsonb;\n end if;\n if (select count(*) from (select 1 from ai_work.work_requests x where x.client_id=p_client and x.status in ('open','in_progress') limit 2000) bounded)>=2000 then return '{\"status\":\"limit\"}'::jsonb; end if;\n ts:=clock_timestamp(); rid:=gen_random_uuid();\n insert into ai_work.work_requests(client_id,id,kind,title,details,due_date,status,created_by,created_by_email,created_at,updated_at,version) values(p_client,rid,p_kind,p_title,p_details,p_due_date,'open',p_actor,p_email,ts,ts,1);\n insert into ai_work.work_request_events(client_id,request_id,actor_user_id,actor_email,actor_role,action,from_status,to_status,note,correlation_id,created_at) values(p_client,rid,p_actor,p_email,p_role,'created',null,'open','',p_request_id,ts);\n return jsonb_build_object('status','ok','result','created','id',rid);\nend; ";
+const WORK_STATUS_BODY = "\ndeclare done record; q record; ts timestamptz; changed bigint;\nbegin\n if p_client is distinct from '__CLIENT_ID__' or p_actor is null or p_email is null or char_length(p_email) not between 3 and 254 or p_role is null or p_role not in ('owner','admin','staff') or p_id is null or p_request_id is null\n  or p_expected_version is null or p_expected_version<1 or p_target is null or p_target not in ('open','in_progress','done','cancelled') or p_note is null or char_length(p_note)>500 or p_note ~ '[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]' then return '{\"status\":\"invalid\"}'::jsonb; end if;\n if current_setting('transaction_isolation')<>'read committed' then return '{\"status\":\"invalid\"}'::jsonb; end if;\n perform pg_advisory_xact_lock(hashtextextended('ai_work:mutation:v1:'||p_client,0));\n select x.request_id,x.action,x.actor_user_id,x.to_status into done from ai_work.work_request_events x where x.client_id=p_client and x.correlation_id=p_request_id;\n if found then\n  if done.action='status_changed' and done.request_id=p_id and done.actor_user_id=p_actor and done.to_status=p_target then\n   return jsonb_build_object('status','ok','result','already_done','newStatus',p_target,'version',(select x.version::text from ai_work.work_requests x where x.client_id=p_client and x.id=p_id));\n  end if;\n  return '{\"status\":\"invalid\"}'::jsonb;\n end if;\n select x.status,x.created_by,x.version into q from ai_work.work_requests x where x.client_id=p_client and x.id=p_id;\n if not found then return '{\"status\":\"not_found\"}'::jsonb; end if;\n if q.version<>p_expected_version then return jsonb_build_object('status','stale','currentVersion',q.version::text,'currentStatus',q.status); end if;\n if not (p_target=any(ai_work.allowed_work_statuses_v1(p_role,q.created_by=p_actor,q.status))) then return '{\"status\":\"not_allowed\"}'::jsonb; end if;\n ts:=clock_timestamp();\n update ai_work.work_requests x set status=p_target,updated_at=ts,version=x.version+1 where x.client_id=p_client and x.id=p_id and x.version=p_expected_version;\n get diagnostics changed=row_count;\n if changed<>1 then raise exception 'Work request version mismatch' using errcode='40001'; end if;\n insert into ai_work.work_request_events(client_id,request_id,actor_user_id,actor_email,actor_role,action,from_status,to_status,note,correlation_id,created_at) values(p_client,p_id,p_actor,p_email,p_role,'status_changed',q.status,p_target,p_note,p_request_id,ts);\n return jsonb_build_object('status','ok','result','changed','newStatus',p_target,'version',(q.version+1)::text);\nend; ";
+const WORK_ALLOWED_BODY = "\n select case\n  when p_role in ('owner','admin') then case p_status when 'open' then array['in_progress','done','cancelled'] when 'in_progress' then array['done','cancelled','open'] when 'done' then array['open'] when 'cancelled' then array['open'] else array[]::text[] end\n  when p_role='staff' and p_mine and p_status='open' then array['cancelled']\n  else array[]::text[] end;\n";
+const WORK_COLUMNS = [
+  ["select",{work_requests:["client_id","id","kind","title","details","due_date","status","created_by","created_by_email","created_at","updated_at","version"],work_request_events:["client_id","id","request_id","actor_user_id","actor_email","actor_role","action","from_status","to_status","note","correlation_id","created_at"]}],
+  ["insert",{work_requests:["client_id","id","kind","title","details","due_date","status","created_by","created_by_email","created_at","updated_at","version"],work_request_events:["client_id","request_id","actor_user_id","actor_email","actor_role","action","from_status","to_status","note","correlation_id","created_at"]}],
+  ["update",{work_requests:["status","updated_at","version"]}],
+] as const;
+const WORK_GRANTS = JSON.stringify(WORK_COLUMNS.flatMap(([privilege,tables])=>Object.entries(tables as Record<string,readonly string[]>).flatMap(([table,columns])=>columns.map((column:string)=>`${table}.${column}.${privilege}`))).sort());
+const WORK_SIGNATURES = ["ai_work.list_work_requests_v1(text,uuid,text,text,timestamptz,uuid,integer)","ai_work.read_work_request_v1(text,uuid,text,uuid)","ai_work.create_work_request_v1(text,uuid,text,text,text,text,text,date,uuid)","ai_work.change_work_request_status_v1(text,uuid,text,text,uuid,bigint,text,text,uuid)"] as const;
+async function checkWorkBoundary(sql:ReservedSql,config:ConversationWriter) {
+  const role=config.id+"_work_exec",body=(s:string)=>s.replaceAll("__CLIENT_ID__",config.id);
+  const [check]=await sql<{allowed:boolean}[]>`select (select count(*) from pg_proc p join pg_roles r on r.oid=p.proowner where ((p.oid=to_regprocedure(${WORK_SIGNATURES[0]}) and p.prosrc=${body(WORK_LIST_BODY)} and p.provolatile='s') or (p.oid=to_regprocedure(${WORK_SIGNATURES[1]}) and p.prosrc=${body(WORK_READ_BODY)} and p.provolatile='s') or (p.oid=to_regprocedure(${WORK_SIGNATURES[2]}) and p.prosrc=${body(WORK_CREATE_BODY)} and p.provolatile='v') or (p.oid=to_regprocedure(${WORK_SIGNATURES[3]}) and p.prosrc=${body(WORK_STATUS_BODY)} and p.provolatile='v')) and r.rolname=${role} and p.prosecdef and 'row_security=on'=any(p.proconfig) and 'search_path=pg_catalog,pg_temp'=any(array(select replace(x,' ','') from unnest(p.proconfig) q(x))) and not (r.rolcanlogin or r.rolsuper or r.rolcreatedb or r.rolcreaterole or r.rolinherit or r.rolreplication or r.rolbypassrls) and has_function_privilege(current_user,p.oid,'EXECUTE') and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and (a.grantee not in (p.proowner,(select oid from pg_roles where rolname=current_user)) or (a.grantee<>p.proowner and a.is_grantable))))=4
+    and exists(select 1 from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=to_regprocedure('ai_work.allowed_work_statuses_v1(text,boolean,text)') and p.prosrc=${WORK_ALLOWED_BODY} and r.rolname=${role} and not p.prosecdef and p.provolatile='i' and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.privilege_type='EXECUTE' and a.grantee<>p.proowner))
+    and not exists(select 1 from pg_auth_members m join pg_roles r on r.oid=m.member where r.rolname=${role})
+    and has_schema_privilege(current_user,'ai_work','USAGE') and not has_schema_privilege(current_user,'ai_work','CREATE') and not has_schema_privilege(${role}::name,'ai_work','CREATE')
+    and not exists(select 1 from pg_namespace n where n.nspname in ('ai_billing','platform','ai_knowledge') and has_schema_privilege(${role}::name,n.oid,'USAGE,CREATE'))
+    and not exists(select 1 from pg_roles a where a.rolname in ('anon','authenticated','service_role','supabase_auth_admin') and has_schema_privilege(a.oid,'ai_work','USAGE,CREATE'))
+    and (select count(*) from pg_class x join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_work' and x.relkind='r' and x.relname in ('work_requests','work_request_events') and x.relrowsecurity)=2
+    and (select count(*) from pg_class x join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_work' and x.relkind='r')=2
+    and not exists(select 1 from pg_class x join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_work' and x.relkind='r' and (has_table_privilege(current_user,x.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(current_user,x.oid,'SELECT,INSERT,UPDATE,REFERENCES') or has_table_privilege(${role}::name,x.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(${role}::name,x.oid,'REFERENCES')))
+    and (select coalesce(array_agg(x.relname||'.'||k.attname||'.'||g.p order by x.relname||'.'||k.attname||'.'||g.p collate "C"),'{}') from pg_attribute k join pg_class x on x.oid=k.attrelid join pg_namespace n on n.oid=x.relnamespace cross join (values ('select'),('update'),('insert')) g(p) where n.nspname='ai_work' and x.relkind='r' and k.attnum>0 and not k.attisdropped and has_column_privilege(${role}::name,x.oid,k.attnum,g.p))=(select array_agg(q.x order by q.x collate "C") from jsonb_array_elements_text(${WORK_GRANTS}::text::jsonb) q(x))
+    and (select count(*) from pg_policy p where p.polroles=array[(select oid from pg_roles where rolname=${role})])=5
+    and (select count(*) from pg_policy p join pg_class x on x.oid=p.polrelid join pg_namespace n on n.oid=x.relnamespace where n.nspname='ai_work')=5
+    and exists(select 1 from pg_index where indexrelid=to_regclass('ai_work.work_request_events_client_id_correlation_id_key') and indisunique and indisvalid and indisready) as allowed`;
+  if(check?.allowed!==true)throw Error("WORK_BOUNDARY_INVALID");
+}
+type WorkActor = { actor:string; email:string; role:WorkRole };
+const validWorkActor=(a:WorkActor)=>validKnowledgeCursor(a.actor)&&typeof a.email==="string"&&a.email.length>=3&&a.email.length<=254&&(a.role==="owner"||a.role==="admin"||a.role==="staff");
+export async function listWorkRequests(config:ConversationWriter,input:WorkAction,who:WorkActor,signal:AbortSignal) {
+  if(input.action!=="list"||input.clientId!==config.id||!validWorkActor(who))throw Error("WORK_INVALID_INPUT");
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  const result=await withWriter(config,async sql=>{
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    await checkWorkBoundary(sql,config);
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const rows=await sql<{result:unknown}[]>`select ai_work.list_work_requests_v1(${config.id},${who.actor}::uuid,${who.role},${input.status}::text,${input.cursor?.createdAt??null}::timestamptz,${input.cursor?.id??null}::uuid,${WORK_PAGE_SIZE}::integer) as result`;
+    if(rows.length!==1)throw Error("WORK_INVALID_RESULT");
+    const r=rows[0].result as {status?:unknown}|null;
+    if(r?.status!=="ok")throw Error("WORK_INVALID_RESULT");
+    const page=parseWorkListResult(r,input.status,WORK_PAGE_SIZE);
+    if(!page)throw Error("WORK_INVALID_RESULT");
+    return page;
+  },true,true);
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  return result;
+}
+export async function readWorkRequest(config:ConversationWriter,input:WorkAction,who:WorkActor,signal:AbortSignal) {
+  if(input.action!=="detail"||input.clientId!==config.id||!validWorkActor(who))throw Error("WORK_INVALID_INPUT");
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  const result=await withWriter(config,async sql=>{
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    await checkWorkBoundary(sql,config);
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const rows=await sql<{result:unknown}[]>`select ai_work.read_work_request_v1(${config.id},${who.actor}::uuid,${who.role},${input.id}::uuid) as result`;
+    if(rows.length!==1)throw Error("WORK_INVALID_RESULT");
+    const parsed=parseWorkReadResult(rows[0].result,input.id);
+    if(!parsed)throw Error("WORK_INVALID_RESULT");
+    return parsed;
+  },true,true);
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  return result;
+}
+// Writes commit with the transaction; once the call runs its outcome is reported, and a retry with the same requestId replays it.
+export async function createWorkRequest(config:ConversationWriter,input:WorkAction,who:WorkActor,signal:AbortSignal) {
+  if(input.action!=="create"||input.clientId!==config.id||!validWorkActor(who))throw Error("WORK_INVALID_INPUT");
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  return await withWriter(config,async sql=>{
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    await checkWorkBoundary(sql,config);
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const rows=await sql<{result:unknown}[]>`select ai_work.create_work_request_v1(${config.id},${who.actor}::uuid,${who.email},${who.role},${input.kind},${input.title},${input.details},${input.dueDate}::date,${input.requestId}::uuid) as result`;
+    if(rows.length!==1)throw Error("WORK_INVALID_RESULT");
+    const parsed=parseWorkCreateResult(rows[0].result);
+    if(!parsed)throw Error("WORK_INVALID_RESULT");
+    return parsed;
+  },false);
+}
+export async function changeWorkRequestStatus(config:ConversationWriter,input:WorkAction,who:WorkActor,signal:AbortSignal) {
+  if(input.action!=="status"||input.clientId!==config.id||!validWorkActor(who))throw Error("WORK_INVALID_INPUT");
+  if(signal.aborted)throw Error("REQUEST_ABORTED");
+  return await withWriter(config,async sql=>{
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    await checkWorkBoundary(sql,config);
+    if(signal.aborted)throw Error("REQUEST_ABORTED");
+    const rows=await sql<{result:unknown}[]>`select ai_work.change_work_request_status_v1(${config.id},${who.actor}::uuid,${who.email},${who.role},${input.id}::uuid,${input.expectedVersion}::bigint,${input.target},${input.note},${input.requestId}::uuid) as result`;
+    if(rows.length!==1)throw Error("WORK_INVALID_RESULT");
+    const parsed=parseWorkStatusResult(rows[0].result,input.target);
+    if(!parsed)throw Error("WORK_INVALID_RESULT");
+    return parsed;
   },false);
 }
