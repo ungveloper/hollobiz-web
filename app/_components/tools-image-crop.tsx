@@ -5,7 +5,6 @@ import ToolsImageOutput from "@/app/_components/tools-image-output";
 import ToolsImagePicker from "@/app/_components/tools-image-picker";
 import ToolsStepFrame from "@/app/_components/tools-step-frame";
 import { useImageFile } from "@/app/_hooks/use-image-file";
-import { useToolsMode } from "@/app/_hooks/use-tools-mode";
 import {
   downloadBlob,
   drawPreview,
@@ -26,18 +25,18 @@ import { Alert, AlertDescription } from "@/app/_shadcn/components/ui/alert";
 import { Button } from "@/app/_shadcn/components/ui/button";
 import { Spinner } from "@/app/_shadcn/components/ui/spinner";
 import { cn } from "cn";
-import { ArrowLeft, ArrowRight, Download, RotateCcw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Download } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 const HREF = "/tools/image-crop";
 const TOTAL_STEPS = 4;
 
-const HANDLES: readonly { handle: CropHandle; small: string; large: string }[] = [
-  { handle: "nw", small: "-left-2 -top-2", large: "-left-3 -top-3" },
-  { handle: "ne", small: "-right-2 -top-2", large: "-right-3 -top-3" },
-  { handle: "sw", small: "-bottom-2 -left-2", large: "-bottom-3 -left-3" },
-  { handle: "se", small: "-bottom-2 -right-2", large: "-bottom-3 -right-3" },
+const HANDLES: readonly { handle: CropHandle; large: string }[] = [
+  { handle: "nw", large: "-left-3 -top-3" },
+  { handle: "ne", large: "-right-3 -top-3" },
+  { handle: "sw", large: "-bottom-3 -left-3" },
+  { handle: "se", large: "-bottom-3 -right-3" },
 ];
 const HANDLE_CURSOR: Record<CropHandle, string> = {
   nw: "cursor-nwse-resize",
@@ -56,13 +55,10 @@ type Drag = {
 };
 
 export default function ToolsImageCrop(): ReactNode {
-  const mode = useToolsMode();
-  const guided = mode !== "all";
   const [aspect, setAspect] = useState<number | null>(null);
   const [step, setStep] = useState(1);
   const [crop, setCrop] = useState<CropRect | null>(null);
   const [type, setType] = useState<ImageOutputType>("image/png");
-  const [quality, setQuality] = useState(0.92);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<File | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -80,12 +76,12 @@ export default function ToolsImageCrop(): ReactNode {
   );
 
   // 미리보기 캔버스는 단계·방식이 바뀌어 다시 나타날 때마다 그린다
-  const showEditor = image !== null && (!guided || step === 2);
+  const showEditor = image !== null && step === 2;
   useEffect(() => {
     if (showEditor && image && canvasRef.current) {
       drawPreview(canvasRef.current, image.bitmap);
     }
-  }, [showEditor, image, guided]);
+  }, [showEditor, image]);
 
   const changeAspect = (value: number | null) => {
     setAspect(value);
@@ -177,7 +173,6 @@ export default function ToolsImageCrop(): ReactNode {
         crop.width,
         crop.height,
         type,
-        quality,
       );
       if (!blob) {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
@@ -205,7 +200,6 @@ export default function ToolsImageCrop(): ReactNode {
       <ToolsImagePicker
         onSelect={(file) => void select(file)}
         disabled={loading}
-        large={guided}
       />
       {loading && (
         <div
@@ -224,8 +218,8 @@ export default function ToolsImageCrop(): ReactNode {
         <Button
           key={option.label}
           type="button"
-          size={guided ? "lg" : "sm"}
-          className={guided ? "h-11 min-w-14 text-base" : undefined}
+          size="lg"
+          className="h-11 min-w-14 text-base"
           variant={aspect === option.value ? "default" : "outline"}
           aria-pressed={aspect === option.value}
           disabled={saving}
@@ -268,7 +262,7 @@ export default function ToolsImageCrop(): ReactNode {
                 height: `${(crop.height / image.height) * 100}%`,
               }}
             >
-              {HANDLES.map(({ handle, small, large }) => (
+              {HANDLES.map(({ handle, large }) => (
                 <span
                   key={handle}
                   aria-hidden
@@ -276,7 +270,7 @@ export default function ToolsImageCrop(): ReactNode {
                   className={cn(
                     "absolute rounded-full border-2 border-white bg-primary",
                     HANDLE_CURSOR[handle],
-                    guided ? `size-6 ${large}` : `size-4 ${small}`,
+                    `size-6 ${large}`,
                   )}
                 />
               ))}
@@ -301,52 +295,6 @@ export default function ToolsImageCrop(): ReactNode {
     />
   );
 
-  /* ---------- 한 화면에서 모두 보기 ---------- */
-  if (!guided) {
-    return (
-      <div className="flex flex-col gap-4">
-        {errorBox}
-        {!image && picker}
-        {image && (
-          <>
-            {aspectButtons}
-            {editor}
-            <ToolsImageOutput
-              type={type}
-              quality={quality}
-              onTypeChange={(value) => {
-                setType(value);
-                setSaved(null);
-              }}
-              onQualityChange={setQuality}
-              disabled={saving}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" onClick={() => void save()} disabled={saving || !crop}>
-                {saving ? <Spinner /> : <Download />}
-                자른 이미지 저장
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={saving}
-                onClick={() => changeAspect(aspect)}
-              >
-                <RotateCcw />
-                영역 초기화
-              </Button>
-              <Button type="button" variant="ghost" disabled={saving} onClick={restart}>
-                다른 이미지 선택
-              </Button>
-            </div>
-            {donePanel}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  /* ---------- 차근차근 하나씩 ---------- */
   const current = image ? step : 1;
   const back = (
     <Button
@@ -427,11 +375,8 @@ export default function ToolsImageCrop(): ReactNode {
           }
         >
           <ToolsImageOutput
-            variant="cards"
             type={type}
-            quality={quality}
             onTypeChange={setType}
-            onQualityChange={setQuality}
             disabled={saving}
           />
         </ToolsStepFrame>

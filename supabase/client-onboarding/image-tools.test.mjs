@@ -97,7 +97,7 @@ test('size input parsing rejects decimals, signs, text and huge values',()=>{
 });
 
 test('image tool pages stay browser-only: no fetch, upload or server route',()=>{
-  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-mode-dialog.tsx','app/_components/tools-guide.tsx','app/_hooks/use-tools-mode.ts','app/_lib/image-handoff.ts'];
+  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-guide.tsx','app/_lib/image-handoff.ts'];
   for(const f of files){
     const s=read(f);
     assert.doesNotMatch(s,/\bfetch\(|XMLHttpRequest|sendBeacon|FormData|WebSocket|supabase/i,f);
@@ -106,15 +106,14 @@ test('image tool pages stay browser-only: no fetch, upload or server route',()=>
   assert.match(read('app/_lib/image-canvas.ts'),/blob\.type !== type/);
 });
 
-test('tool mode is remembered only in this browser and the hand-off is one-shot memory',()=>{
-  const mode=read('app/_hooks/use-tools-mode.ts');
-  assert.match(mode,/TOOLS_MODE_KEY = "hollobiz\.tools\.mode"/);
-  assert.match(mode,/value === "guided" \|\| value === "all"/);
-  assert.match(mode,/localStorage\.setItem/);
-  assert.doesNotMatch(mode,/cookie/i);
-  const dialog=read('app/_components/tools-mode-dialog.tsx');
-  assert.match(dialog,/open=\{mode === null\}/);
-  assert.match(read('app/_components/tools-layout.tsx'),/<ToolsModeDialog \/>/);
+test('guided step-by-step is the only mode and the hand-off is one-shot memory',()=>{
+  for(const f of ['app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx']){
+    const src=read(f);
+    assert.match(src,/<ToolsStepFrame/,f);
+    assert.doesNotMatch(src,/localStorage|useToolsMode|guided/,f);
+  }
+  assert.equal(fs.existsSync(new URL('app/_hooks/use-tools-mode.ts',root)),false);
+  assert.doesNotMatch(read('app/_components/tools-layout.tsx'),/ToolsModeDialog/);
   const handoff=read('app/_lib/image-handoff.ts');
   assert.match(handoff,/pending = null;\n  return file;/);
   assert.doesNotMatch(handoff,/localStorage|sessionStorage|indexedDB/);

@@ -5,7 +5,6 @@ import ToolsImageOutput from "@/app/_components/tools-image-output";
 import ToolsImagePicker from "@/app/_components/tools-image-picker";
 import ToolsStepFrame from "@/app/_components/tools-step-frame";
 import { useImageFile } from "@/app/_hooks/use-image-file";
-import { useToolsMode } from "@/app/_hooks/use-tools-mode";
 import {
   downloadBlob,
   drawPreview,
@@ -34,14 +33,11 @@ const TOTAL_STEPS = 4;
 const PERCENTS = [25, 50, 75, 100, 150, 200] as const;
 
 export default function ToolsImageResize(): ReactNode {
-  const mode = useToolsMode();
-  const guided = mode !== "all";
   const [step, setStep] = useState(1);
   const [widthText, setWidthText] = useState("");
   const [heightText, setHeightText] = useState("");
   const [keepRatio, setKeepRatio] = useState(true);
   const [type, setType] = useState<ImageOutputType>("image/png");
-  const [quality, setQuality] = useState(0.92);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<File | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -67,12 +63,12 @@ export default function ToolsImageResize(): ReactNode {
   };
 
   // 미리보기는 단계·방식이 바뀌어 다시 나타날 때마다 그린다
-  const showPreview = image !== null && (!guided || step === 2);
+  const showPreview = image !== null && step === 2;
   useEffect(() => {
     if (showPreview && image && canvasRef.current) {
       drawPreview(canvasRef.current, image.bitmap);
     }
-  }, [showPreview, image, guided]);
+  }, [showPreview, image]);
 
   const restart = () => {
     clear();
@@ -110,7 +106,6 @@ export default function ToolsImageResize(): ReactNode {
         check.width,
         check.height,
         type,
-        quality,
       );
       if (!blob) {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
@@ -138,7 +133,6 @@ export default function ToolsImageResize(): ReactNode {
       <ToolsImagePicker
         onSelect={(file) => void select(file)}
         disabled={loading}
-        large={guided}
       />
       {loading && (
         <div
@@ -176,8 +170,8 @@ export default function ToolsImageResize(): ReactNode {
             <Button
               key={percent}
               type="button"
-              size={guided ? "lg" : "sm"}
-              className={guided ? "h-11 min-w-16 text-base" : undefined}
+              size="lg"
+              className="h-11 min-w-16 text-base"
               variant={active ? "default" : "outline"}
               aria-pressed={active}
               disabled={saving}
@@ -191,7 +185,7 @@ export default function ToolsImageResize(): ReactNode {
 
       <div className="grid grid-cols-2 gap-3">
         <div className="flex min-w-0 flex-col gap-1.5">
-          <Label htmlFor={widthId} className={guided ? "text-base" : undefined}>
+          <Label htmlFor={widthId} className="text-base">
             가로(px)
           </Label>
           <Input
@@ -199,13 +193,13 @@ export default function ToolsImageResize(): ReactNode {
             inputMode="numeric"
             value={widthText}
             disabled={saving}
-            className={guided ? "h-12 text-lg" : undefined}
+            className="h-12 text-lg"
             aria-invalid={width === null || !check.ok}
             onChange={(event) => changeSide("width", event.target.value)}
           />
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
-          <Label htmlFor={heightId} className={guided ? "text-base" : undefined}>
+          <Label htmlFor={heightId} className="text-base">
             세로(px)
           </Label>
           <Input
@@ -213,14 +207,14 @@ export default function ToolsImageResize(): ReactNode {
             inputMode="numeric"
             value={heightText}
             disabled={saving}
-            className={guided ? "h-12 text-lg" : undefined}
+            className="h-12 text-lg"
             aria-invalid={height === null || !check.ok}
             onChange={(event) => changeSide("height", event.target.value)}
           />
         </div>
       </div>
 
-      <label htmlFor={ratioId} className={`flex items-center gap-2 ${guided ? "text-base" : "text-sm"}`}>
+      <label htmlFor={ratioId} className="flex items-center gap-2 text-base">
         <input
           id={ratioId}
           type="checkbox"
@@ -232,7 +226,7 @@ export default function ToolsImageResize(): ReactNode {
               setSize(linkedSize(image.width, image.height, "width", width));
             }
           }}
-          className={guided ? "size-5 accent-primary" : "size-4 accent-primary"}
+          className="size-5 accent-primary"
         />
         원본 비율 유지 (사진이 찌그러지지 않아요)
       </label>
@@ -255,43 +249,6 @@ export default function ToolsImageResize(): ReactNode {
     />
   );
 
-  /* ---------- 한 화면에서 모두 보기 ---------- */
-  if (!guided) {
-    return (
-      <div className="flex flex-col gap-4">
-        {errorBox}
-        {!image && picker}
-        {image && (
-          <>
-            {preview}
-            {sizeFields}
-            <ToolsImageOutput
-              type={type}
-              quality={quality}
-              onTypeChange={(value) => {
-                setType(value);
-                setSaved(null);
-              }}
-              onQualityChange={setQuality}
-              disabled={saving}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" onClick={() => void save()} disabled={saving || !check.ok}>
-                {saving ? <Spinner /> : <Download />}
-                크기 바꾼 이미지 저장
-              </Button>
-              <Button type="button" variant="ghost" disabled={saving} onClick={restart}>
-                다른 이미지 선택
-              </Button>
-            </div>
-            {donePanel}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  /* ---------- 차근차근 하나씩 ---------- */
   const current = image ? step : 1;
   const back = (
     <Button
@@ -372,11 +329,8 @@ export default function ToolsImageResize(): ReactNode {
           }
         >
           <ToolsImageOutput
-            variant="cards"
             type={type}
-            quality={quality}
             onTypeChange={setType}
-            onQualityChange={setQuality}
             disabled={saving}
           />
         </ToolsStepFrame>
