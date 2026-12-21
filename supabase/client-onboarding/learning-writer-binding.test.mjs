@@ -38,6 +38,7 @@ function fixture(stagedCode='SAVED'){
   if(id==='@/app/_lib/client-knowledge-reader')return {resolveTenantKnowledgeCredential:()=>config,validKnowledgeCursor:v=>typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v)};
   if(id==='@/app/_lib/learning-comparison-plan')return {comparedPlanCurrent:()=>true};
   if(id==='@/app/_lib/review-queue-contract')return {parseReviewQueueRequest:()=>{throw Error('REVIEW_FORBIDDEN');},parseReviewQueueRows:()=>{throw Error('REVIEW_FORBIDDEN');}};
+  if(id==='@/app/_lib/work-request-contract')return {WORK_PAGE_SIZE:20,parseWorkListResult:()=>{throw Error('WORK_FORBIDDEN');},parseWorkReadResult:()=>{throw Error('WORK_FORBIDDEN');},parseWorkCreateResult:()=>{throw Error('WORK_FORBIDDEN');},parseWorkStatusResult:()=>{throw Error('WORK_FORBIDDEN');}};
   if(id==='node:crypto'||id==='node:tls')return {};
   throw Error('Unexpected import');
  };
