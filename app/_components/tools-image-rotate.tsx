@@ -6,6 +6,11 @@ import ToolsImagePicker from "@/app/_components/tools-image-picker";
 import ToolsStepFrame from "@/app/_components/tools-step-frame";
 import { useImageFile } from "@/app/_hooks/use-image-file";
 import {
+  estimatedOrRender,
+  imageKey,
+  useOutputEstimates,
+} from "@/app/_hooks/use-output-estimates";
+import {
   downloadBlob,
   drawOrientedPreview,
   renderOriented,
@@ -76,12 +81,23 @@ export default function ToolsImageRotate(): ReactNode {
     setStep(1);
   };
 
+  // 저장 형식 단계에서 형식별 예상 용량(실제로 만든 파일)을 계산한다
+  const render = (target: ImageOutputType) =>
+    image ? renderOriented(image.bitmap, orientation, target) : Promise.resolve(null);
+  const estimates = useOutputEstimates(
+    image && step === 3
+      ? `${imageKey(image)}|${orientation.turns}${orientation.flipX ? "x" : ""}${orientation.flipY ? "y" : ""}`
+      : null,
+    render,
+    type,
+  );
+
   const save = async () => {
     if (!image) return;
     setSaving(true);
     setError(null);
     try {
-      const blob = await renderOriented(image.bitmap, orientation, type);
+      const blob = await estimatedOrRender(estimates, type, render);
       if (!blob) {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
         return;
@@ -241,7 +257,13 @@ export default function ToolsImageRotate(): ReactNode {
             </>
           }
         >
-          <ToolsImageOutput type={type} onTypeChange={setType} disabled={saving} />
+          <ToolsImageOutput
+            type={type}
+            onTypeChange={setType}
+            disabled={saving}
+            estimates={estimates}
+            originalBytes={image.file.size}
+          />
         </ToolsStepFrame>
       )}
 

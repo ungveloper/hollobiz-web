@@ -16,7 +16,6 @@ const NEXT_TOOLS: Record<string, readonly string[]> = {
   "/tools/image-compress": ["/tools/image-convert", "/tools/image-resize"],
   "/tools/image-convert": ["/tools/image-compress", "/tools/image-crop"],
   "/tools/image-rotate": ["/tools/image-crop", "/tools/image-compress"],
-  "/tools/image-watermark": ["/tools/image-compress", "/tools/image-resize"],
 };
 
 const ALL_TOOLS: readonly ToolsNavItem[] = TOOLS_NAVS.flatMap((group) => group.items);

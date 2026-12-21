@@ -6,6 +6,11 @@ import ToolsImagePicker from "@/app/_components/tools-image-picker";
 import ToolsStepFrame from "@/app/_components/tools-step-frame";
 import { useImageFile } from "@/app/_hooks/use-image-file";
 import {
+  estimatedOrRender,
+  imageKey,
+  useOutputEstimates,
+} from "@/app/_hooks/use-output-estimates";
+import {
   downloadBlob,
   drawPreview,
   renderImage,
@@ -162,18 +167,25 @@ export default function ToolsImageCrop(): ReactNode {
     setCrop(moveCrop(crop, delta[0] * px, delta[1] * px, image.width, image.height));
   };
 
+  // 저장 형식 단계에서 형식별 예상 용량(실제로 만든 파일)을 계산한다
+  const render = (target: ImageOutputType) =>
+    image && crop
+      ? renderImage(image.bitmap, crop, crop.width, crop.height, target)
+      : Promise.resolve(null);
+  const estimates = useOutputEstimates(
+    image && crop && step === 3
+      ? `${imageKey(image)}|${crop.x},${crop.y},${crop.width},${crop.height}`
+      : null,
+    render,
+    type,
+  );
+
   const save = async () => {
     if (!image || !crop) return;
     setSaving(true);
     setError(null);
     try {
-      const blob = await renderImage(
-        image.bitmap,
-        crop,
-        crop.width,
-        crop.height,
-        type,
-      );
+      const blob = await estimatedOrRender(estimates, type, render);
       if (!blob) {
         setError("이 브라우저에서는 이 형식으로 저장할 수 없어요. 다른 형식을 골라 주세요.");
         return;
@@ -378,6 +390,8 @@ export default function ToolsImageCrop(): ReactNode {
             type={type}
             onTypeChange={setType}
             disabled={saving}
+            estimates={estimates}
+            originalBytes={image.file.size}
           />
         </ToolsStepFrame>
       )}
