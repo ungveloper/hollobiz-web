@@ -34,6 +34,7 @@ test('output type, extension and safe file name',()=>{
   assert.equal(v.outputFileName('사진.final.JPG','crop','image/jpeg'),'사진.final-crop.jpg');
   assert.equal(v.outputFileName('a/b\\c:*?"<>|.png','800x600','image/webp'),'abc-800x600.webp');
   assert.equal(v.outputFileName('.png','crop','image/png'),'image-crop.png');
+  assert.equal(v.outputFileName('logo.png','','image/jpeg'),'logo.jpg');
   assert.ok(v.outputFileName('x'.repeat(300)+'.png','crop','image/png').length<=110);
 });
 
@@ -97,7 +98,7 @@ test('size input parsing rejects decimals, signs, text and huge values',()=>{
 });
 
 test('image tool pages stay browser-only: no fetch, upload or server route',()=>{
-  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-guide.tsx','app/_lib/image-handoff.ts'];
+  const files=['app/_lib/image-tools.ts','app/_lib/image-canvas.ts','app/_hooks/use-image-file.ts','app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-picker.tsx','app/_components/tools-image-output.tsx','app/_components/tools-done-panel.tsx','app/_components/tools-step-frame.tsx','app/_components/tools-guide.tsx','app/_components/tools-image-compress.tsx','app/_components/tools-image-convert.tsx','app/_lib/image-handoff.ts'];
   for(const f of files){
     const s=read(f);
     assert.doesNotMatch(s,/\bfetch\(|XMLHttpRequest|sendBeacon|FormData|WebSocket|supabase/i,f);
@@ -107,7 +108,7 @@ test('image tool pages stay browser-only: no fetch, upload or server route',()=>
 });
 
 test('guided step-by-step is the only mode and the hand-off is one-shot memory',()=>{
-  for(const f of ['app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx']){
+  for(const f of ['app/_components/tools-image-crop.tsx','app/_components/tools-image-resize.tsx','app/_components/tools-image-compress.tsx','app/_components/tools-image-convert.tsx']){
     const src=read(f);
     assert.match(src,/<ToolsStepFrame/,f);
     assert.doesNotMatch(src,/localStorage|useToolsMode|guided/,f);
@@ -117,4 +118,32 @@ test('guided step-by-step is the only mode and the hand-off is one-shot memory',
   const handoff=read('app/_lib/image-handoff.ts');
   assert.match(handoff,/pending = null;\n  return file;/);
   assert.doesNotMatch(handoff,/localStorage|sessionStorage|indexedDB/);
+});
+
+test('compress: levels, output type, 1920 fit and saved percent',()=>{
+  assert.deepEqual(v.COMPRESS_LEVELS.map(l=>l.value),['light','normal','strong']);
+  assert.equal(v.compressQuality('normal'),0.8);
+  assert.equal(v.compressQuality('strong'),0.65);
+  assert.equal(v.compressQuality('x'),0.8);
+  assert.equal(v.compressOutputType('image/jpeg'),'image/jpeg');
+  for(const t of ['image/png','image/webp','image/gif']) assert.equal(v.compressOutputType(t),'image/webp');
+  assert.deepEqual(v.fitWithin(4000,3000,1920),{width:1920,height:1440});
+  assert.deepEqual(v.fitWithin(1000,5000,1920),{width:384,height:1920});
+  assert.deepEqual(v.fitWithin(1920,1080,1920),{width:1920,height:1080});
+  assert.deepEqual(v.fitWithin(8192,1,1920),{width:1920,height:1});
+  assert.equal(v.savedPercent(1000,250),75);
+  assert.equal(v.savedPercent(1000,1200),-20);
+  assert.equal(v.savedPercent(0,10),0);
+});
+
+test('new image tools are listed and recommended to each other',()=>{
+  const navs=read('app/_data/tools-navs.ts');
+  for(const href of ['/tools/image-crop','/tools/image-resize','/tools/image-compress','/tools/image-convert']){
+    assert.ok(navs.includes(`href: "${href}"`),href);
+    assert.ok(fs.existsSync(new URL(`app/(transition)${href}/page.tsx`,root)),href);
+    assert.match(read(`app/(transition)${href}/page.tsx`),/headerActionInline[\s\S]*<ToolsGuide/);
+  }
+  const done=read('app/_components/tools-done-panel.tsx');
+  assert.match(done,/"\/tools\/image-compress": \["\/tools\/image-convert"/);
+  assert.match(done,/"\/tools\/image-convert": \["\/tools\/image-compress"/);
 });

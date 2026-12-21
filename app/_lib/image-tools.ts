@@ -80,7 +80,7 @@ export function outputExtension(type: ImageOutputType): string {
   return type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
 }
 
-// 다운로드 파일 이름: 원래 이름(확장자 제외)에 작업 이름과 새 확장자를 붙인다
+// 다운로드 파일 이름: 원래 이름(확장자 제외)에 작업 이름(없으면 생략)과 새 확장자를 붙인다
 export function outputFileName(
   originalName: string,
   suffix: string,
@@ -91,7 +91,7 @@ export function outputFileName(
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
     .trim()
     .slice(0, 100);
-  return `${base || "image"}-${suffix}.${outputExtension(type)}`;
+  return `${base || "image"}${suffix ? `-${suffix}` : ""}.${outputExtension(type)}`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -291,4 +291,51 @@ export function parseSide(text: string): number | null {
   const trimmed = text.trim();
   if (!/^\d{1,5}$/.test(trimmed)) return null;
   return Number(trimmed);
+}
+
+/* ---------- 용량 줄이기 (STEP 08-1b) ---------- */
+
+export type CompressLevel = "light" | "normal" | "strong";
+
+export const COMPRESS_LEVELS: readonly {
+  value: CompressLevel;
+  title: string;
+  description: string;
+  quality: number;
+}[] = [
+  { value: "light", title: "조금 줄이기", description: "화질을 거의 그대로 두고 용량을 줄여요.", quality: 0.9 },
+  { value: "normal", title: "보통으로 줄이기", description: "눈으로는 차이가 거의 없어요. 대부분 이걸 추천해요.", quality: 0.8 },
+  { value: "strong", title: "많이 줄이기", description: "용량을 가장 작게 줄여요. 메신저나 게시판에 올릴 때 좋아요.", quality: 0.65 },
+];
+
+export function compressQuality(level: CompressLevel): number {
+  return COMPRESS_LEVELS.find((option) => option.value === level)?.quality ?? 0.8;
+}
+
+// 줄일 때 쓸 형식: JPG는 JPG, 나머지(PNG·WebP·GIF)는 투명 배경을 지키는 WebP
+export function compressOutputType(inputType: string): ImageOutputType {
+  return inputType === "image/jpeg" ? "image/jpeg" : "image/webp";
+}
+
+// 긴 쪽이 maxSide보다 크면 비율을 지켜 줄인 크기(작으면 그대로)
+export const COMPRESS_MAX_SIDE = 1920;
+
+export function fitWithin(
+  width: number,
+  height: number,
+  maxSide: number,
+): { width: number; height: number } {
+  const long = Math.max(width, height);
+  if (long <= maxSide) return { width, height };
+  const scale = maxSide / long;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+// 줄어든 비율(%) — 커졌으면 음수
+export function savedPercent(before: number, after: number): number {
+  if (!(before > 0)) return 0;
+  return Math.round(((before - after) / before) * 100);
 }

@@ -11,8 +11,10 @@ import { useSyncExternalStore } from "react";
 
 // 도구마다 다음에 쓰기 좋은 도구(이어서 하기). 없으면 같은 분류의 다른 도구를 보여준다.
 const NEXT_TOOLS: Record<string, readonly string[]> = {
-  "/tools/image-crop": ["/tools/image-resize"],
-  "/tools/image-resize": ["/tools/image-crop"],
+  "/tools/image-crop": ["/tools/image-resize", "/tools/image-compress"],
+  "/tools/image-resize": ["/tools/image-compress", "/tools/image-crop"],
+  "/tools/image-compress": ["/tools/image-convert", "/tools/image-resize"],
+  "/tools/image-convert": ["/tools/image-compress", "/tools/image-crop"],
 };
 
 const ALL_TOOLS: readonly ToolsNavItem[] = TOOLS_NAVS.flatMap((group) => group.items);
